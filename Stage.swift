@@ -15,18 +15,24 @@ final class StageView: NSView {
     private var offset = CGPoint.zero
     private var dragged = CGPoint.zero
     private var swiped = false
+    private var edits = Edits.none
+    /// Room left around the photo while cropping.
+    private var inset: CGFloat = 0
+    // The last edited version drawn, and the memory it cycles through.
+    private var drawn: (source: AnyObject, edits: Edits, result: IOSurface)?
+    private var spare = [IOSurface]()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer!.masksToBounds = true
-        picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull()]
+        picture.actions = ["contents": NSNull(), "contentsRect": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull()]
         picture.contentsGravity = .resize
         layer!.addSublayer(picture)
     }
     required init?(coder: NSCoder) { nil }
 
-    static func turn(_ orientation: Int) -> CGAffineTransform {
+    nonisolated static func turn(_ orientation: Int) -> CGAffineTransform {
         let flip = CGAffineTransform(scaleX: -1, y: 1)
         switch orientation {
         case 2: return flip
@@ -40,39 +46,63 @@ final class StageView: NSView {
         }
     }
 
-    func show(_ new: Photo?, id: String?, zoom: CGFloat) {
+    func show(_ new: Photo?, id: String?, zoom: CGFloat, edits: Edits = .none, inset: CGFloat = 0) {
         if self.id != id || zoom == 1 { offset = .zero }
         if zoom == 1 { link?.spot = .zero }
         if zoom != self.zoom && self.zoom > 1 && zoom > 1 { offset.x *= zoom / self.zoom; offset.y *= zoom / self.zoom }
         self.id = id
         self.zoom = zoom
         photo = new
+        self.edits = edits
+        self.inset = inset
         if new == nil { picture.contents = nil }
+        if new == nil || !edits.isTonal { drawn = nil; spare = [] }
         place()
     }
     override func layout() { super.layout(); place() }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); place() }
 
     private var fit: CGFloat {
-        guard let size = photo?.size, size.width > 0, size.height > 0 else { return 1 }
-        return min(bounds.width / size.width, bounds.height / size.height)
+        let size = size
+        guard size.width > 0, size.height > 0 else { return 1 }
+        return max(0.0001, min((bounds.width - 2 * inset) / size.width, (bounds.height - 2 * inset) / size.height))
+    }
+    /// The finished photo's size in pixels.
+    private var size: CGSize { photo.map(edits.size) ?? .zero }
+
+    private func developed(_ level: AnyObject) -> AnyObject {
+        guard edits.isTonal else { return level }
+        if let drawn, drawn.source === level, drawn.edits == edits { return drawn.result }
+        let source: IOSurface
+        if let ready = level as? IOSurface { source = ready }
+        else if CFGetTypeID(level) == CGImage.typeID, let made = Photo(surfaces: level as! CGImage)?.levels[0] as? IOSurface { source = made }
+        else { return level }
+        // The one on screen is never drawn into. The next one takes its place when it is complete.
+        spare.removeAll { $0.width != source.width || $0.height != source.height || $0.colorSpace != source.colorSpace }
+        guard let target = spare.isEmpty ? Photo.surface(source.width, source.height, source.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!) : spare.removeFirst(),
+              Darkroom.shared?.develop(source, into: target, edits) == true else { return level }
+        if let drawn { spare.append(drawn.result) }
+        drawn = (level, edits, target)
+        return target
     }
     private func place() {
         guard let photo else { return }
+        let size = size, part = edits.stored(photo.orientation)
         let scale = fit * zoom
-        if let link { offset = CGPoint(x: link.spot.x * photo.size.width * scale, y: link.spot.y * photo.size.height * scale) }
-        let x = max(0, (photo.size.width * scale - bounds.width) / 2), y = max(0, (photo.size.height * scale - bounds.height) / 2)
+        if let link { offset = CGPoint(x: link.spot.x * size.width * scale, y: link.spot.y * size.height * scale) }
+        let x = max(0, (size.width * scale - bounds.width) / 2), y = max(0, (size.height * scale - bounds.height) / 2)
         offset = CGPoint(x: max(-x, min(x, offset.x)), y: max(-y, min(y, offset.y)))
-        let level = photo.level(scale * (window?.backingScaleFactor ?? 2)) as AnyObject
+        let level = developed(photo.level(scale * (window?.backingScaleFactor ?? 2)) as AnyObject)
         if level !== picture.contents as AnyObject? { picture.contents = level }
-        picture.bounds = CGRect(x: 0, y: 0, width: CGFloat(photo.width) * scale, height: CGFloat(photo.height) * scale)
-        picture.setAffineTransform(StageView.turn(photo.orientation))
+        picture.bounds = CGRect(x: 0, y: 0, width: CGFloat(photo.width) * part.width * scale, height: CGFloat(photo.height) * part.height * scale)
+        picture.contentsRect = part
+        picture.setAffineTransform(StageView.turn(edits.orientation(photo.orientation)))
         picture.position = CGPoint(x: bounds.midX + offset.x, y: bounds.midY + offset.y)
     }
     /// Shows the new zoom and offset here, and in any photos compared with this one.
     private func moved() {
-        guard let link, let photo else { return place() }
-        let w = photo.size.width * fit * zoom, h = photo.size.height * fit * zoom
+        guard let link, photo != nil else { return place() }
+        let w = size.width * fit * zoom, h = size.height * fit * zoom
         let x = max(0, (w - bounds.width) / 2), y = max(0, (h - bounds.height) / 2)
         link.spot = CGPoint(x: max(-x, min(x, offset.x)) / w, y: max(-y, min(y, offset.y)) / h)
         place()
@@ -133,6 +163,7 @@ struct StagePicture: NSViewRepresentable {
     let photo: Photo?
     let item: Item?
     var link: Link?
+    var inset: CGFloat = 0
     func makeNSView(context: Context) -> StageView {
         let view = StageView()
         view.lib = lib
@@ -146,6 +177,9 @@ struct StagePicture: NSViewRepresentable {
     }
     func updateNSView(_ view: StageView, context: Context) {
         view.setAccessibilityLabel(item?.name)
-        view.show(photo, id: item?.id, zoom: lib.zoom)
+        var edits = item.map(lib.edit) ?? .none
+        if lib.draft != nil { edits = edits.uncropped }
+        if lib.peeking { edits = Edits(turns: edits.turns, crop: edits.crop) }
+        view.show(photo, id: item?.id, zoom: lib.zoom, edits: edits, inset: inset)
     }
 }

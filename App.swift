@@ -44,7 +44,11 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         #if !TESTING
         window.setFrameAutosaveName("StillWindow")
         #endif
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            if event.type == .keyUp {
+                if event.keyCode == 42, self?.lib.peeking == true { self?.lib.peeking = false }
+                return event
+            }
             guard let self, self.window.isKeyWindow, NSApp.modalWindow == nil else { return event }
             return self.key(event) ? nil : event
         }
@@ -76,8 +80,10 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         return .terminateLater
     }
-    func applicationWillTerminate(_ note: Notification) { lib.marks.flush() }
+    func applicationWillTerminate(_ note: Notification) { lib.marks.flush(); lib.edits.flush() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationDidResignActive(_ note: Notification) { lib.peeking = false }
 
     @objc func drivesChanged(_ note: Notification) {
         lib.refreshDrives()
@@ -88,7 +94,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Returns whether the key was used up.
     func key(_ event: NSEvent) -> Bool {
         // Holding Delete, with or without ⌘, or a mark key must not run through the folder.
-        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u", "c"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
+        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u", "c", "e", "k", "[", "]"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
         guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
         // Buttons and sliders reached with the keyboard need these themselves.
         if [36, 49, 123, 124, 125, 126].contains(event.keyCode), let focus = window.firstResponder as? NSView,
@@ -104,14 +110,17 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case 51, 117: lib.trash()
         case 49: lib.toggleGrid()
         case 36:
-            if lib.comparing { lib.stopComparing(toGrid: false) }
+            if lib.draft != nil { lib.endCrop(keep: true) }
+            else if lib.comparing { lib.stopComparing(toGrid: false) }
             else if lib.grid { lib.openSelected() }
             else { return false }
         case 53:
-            if lib.grid { lib.openSelected() }
+            if lib.draft != nil { lib.endCrop(keep: false) }
+            else if lib.grid { lib.openSelected() }
             else if lib.zoom > 1 { lib.setZoom(1) }
             else if lib.info { lib.info = false }
             else if lib.comparing { lib.stopComparing() }
+            else if lib.editing { lib.toggleEditing() }
             else if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
         default:
             switch text {
@@ -119,6 +128,11 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             case "x": lib.mark(.reject)
             case "u": lib.mark(nil)
             case "c": lib.compare()
+            case "e": lib.toggleEditing()
+            case "k": lib.beginCrop()
+            case "[": lib.rotate(-1)
+            case "]": lib.rotate(1)
+            case "\\": lib.peeking = !lib.grid
             case "g": lib.toggleGrid()
             case "f": full()
             case "i": details()
@@ -161,6 +175,19 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         for item in markItems() { photo.addItem(item) }
         photo.addItem(.separator())
         command(photo,"Move Rejects to Trash…",#selector(trashRejects),"")
+        photo.addItem(.separator())
+        command(photo,"Edit Photo  (E)",#selector(editPhoto),"")
+        command(photo,"Crop  (K)",#selector(crop),"")
+        command(photo,"Rotate Left  ([)",#selector(rotateLeft),"")
+        command(photo,"Rotate Right  (])",#selector(rotateRight),"")
+        photo.addItem(.separator())
+        command(photo,"Copy Edits",#selector(copyEdits),"c")
+        command(photo,"Paste Edits",#selector(pasteEdits),"v")
+        for item in photo.items.suffix(2) { item.keyEquivalentModifierMask = [.command, .option] }
+        command(photo,"Reset Edits",#selector(resetEdits),"")
+        photo.addItem(.separator())
+        command(photo,"Export a Copy…",#selector(export(_:)),"e")
+        photo.items.last!.keyEquivalentModifierMask = [.command, .shift]
         let edit = submenu("Edit")
         command(edit,"Undo",#selector(undoLast),"z")
         edit.addItem(.separator())
@@ -217,6 +244,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let show = menu.addItem(withTitle: "Show in Finder", action: #selector(reveal(_:)), keyEquivalent: "")
         show.target = self
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Export a Copy…", action: #selector(export(_:)), keyEquivalent: "").target = self
         menu.addItem(.separator())
         for item in actions() { menu.addItem(item) }
         // What was clicked, even if the list changes while the menu is open.
@@ -238,6 +266,10 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.state = lib.comparing ? .on : .off
             return lib.files.count > 1
         case #selector(pick), #selector(reject), #selector(unmark): return !lib.targets.isEmpty
+        case #selector(editPhoto), #selector(crop), #selector(rotateLeft), #selector(rotateRight), #selector(export(_:)): return !lib.targets.isEmpty
+        case #selector(copyEdits): return lib.current.map { lib.edits[$0] != nil } ?? false
+        case #selector(pasteEdits): return lib.copiedEdits != nil && !lib.targets.isEmpty
+        case #selector(resetEdits): return lib.targets.contains { lib.edits[$0] != nil }
         case #selector(trashRejects): return lib.rejects > 0 && !lib.busy
         case #selector(setFilter(_:)):
             item.state = item.representedObject as? String == lib.filter.rawValue ? .on : .off
@@ -257,6 +289,14 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func reload() { if let folder = lib.root { lib.open(folder) } }
     @objc func reveal(_ sender: Any?) { lib.reveal(items(sender)) }
     @objc func details() { if lib.grid { lib.openSelected() }; lib.info.toggle() }
+    @objc func editPhoto() { lib.toggleEditing() }
+    @objc func crop() { lib.beginCrop() }
+    @objc func rotateLeft() { lib.rotate(-1) }
+    @objc func rotateRight() { lib.rotate(1) }
+    @objc func copyEdits() { lib.copyEdits() }
+    @objc func pasteEdits() { lib.pasteEdits() }
+    @objc func resetEdits() { lib.resetEdits() }
+    @objc func export(_ sender: Any?) { lib.askExport(items(sender)) }
     @objc func compare() { lib.compare() }
     @objc func toggle() { lib.toggleGrid() }
     @objc func full() { window.toggleFullScreen(nil) }
