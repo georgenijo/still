@@ -171,6 +171,7 @@ final class Library: ObservableObject {
     @Published var editing = false
     /// The crop being chosen, or nil when not cropping.
     @Published var draft: CGRect?
+    @Published var draftTilt: Float = 0
     @Published var shape = Shape.free
     /// Shows the photo without its adjustments while true.
     @Published var peeking = false

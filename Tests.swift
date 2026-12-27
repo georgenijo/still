@@ -398,7 +398,7 @@ func runTests(_ lib: Library) {
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): slideshow, camera details, reopening, find, auto, moving pictures, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -406,7 +406,7 @@ func runTests(_ lib: Library) {
 @MainActor private func findAll<T: NSView>(_ type: T.Type, _ view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { findAll(type, $0) } }
 /// Where the photo sits, as a share of its own size.
 @MainActor private func spot(_ view: StageView) -> CGPoint {
-    let p = view.picture
+    let p = view.holder
     return CGPoint(x: (p.position.x - view.bounds.midX) / p.bounds.width, y: (p.position.y - view.bounds.midY) / p.bounds.height)
 }
 
@@ -723,6 +723,54 @@ private func checkDarkroom(_ window: NSWindow) {
             precondition(close(seen, 12), "on screen, camera \(camera), turns \(turns): \(seen) not \(want)")
         }
     }
+    // Straightening, on screen and finished, against the angle worked out by hand. No empty corners at any angle.
+    let board = Photo(surfaces: patches)!
+    for (tilt, turns, part) in [(Float(10), 0, Edits.whole), (-20, 0, Edits.whole), (7, 1, CGRect(x: 0.1, y: 0.2, width: 0.6, height: 0.5)), (-4, 2, CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)), (20, 3, Edits.whole)] {
+        let edits = Edits(turns: turns, crop: part, tilt: tilt)
+        let done = Darkroom.shared!.finish(board.levels[0] as! IOSurface, edits, Darkroom.geometry(board.width, board.height, 1, edits))!
+        let whole = Darkroom.shared!.finish(board.levels[0] as! IOSurface, Edits(turns: turns), Darkroom.geometry(board.width, board.height, 1, Edits(turns: turns)))!
+        let W = CGFloat(whole.width), H = CGFloat(whole.height), size = edits.size(board), angle = CGFloat(tilt) * .pi / 180
+        precondition(abs(size.width - CGFloat(done.width)) <= 2 && abs(size.height - CGFloat(done.height)) <= 2 && size.width < W * part.width)
+        let points = (0..<63).map { CGPoint(x: (CGFloat($0 % 9) + 0.5) / 9, y: (CGFloat($0 / 9) + 0.5) / 7) }
+        // Straight back through the crop and the tilt. y runs down, so clockwise is positive.
+        let c = cos(angle), n = sin(angle), wide = size.width / part.width, tall = size.height / part.height
+        let origins: [CGPoint] = points.map { (p: CGPoint) -> CGPoint in
+            let x: CGFloat = (part.minX + p.x * part.width - 0.5) * wide
+            let y: CGFloat = (part.minY + p.y * part.height - 0.5) * tall
+            let across: CGFloat = x * c + y * n, down: CGFloat = y * c - x * n
+            return CGPoint(x: across / W + 0.5, y: down / H + 0.5)
+        }
+        precondition(origins.allSatisfy { $0.x > 0 && $0.x < 1 && $0.y > 0 && $0.y < 1 })
+        // Points near the edge of a patch may fall either side of it.
+        func inside(_ p: CGPoint) -> Bool {
+            let x = turns % 2 == 0 ? p.x : p.y, y = turns % 2 == 0 ? p.y : p.x
+            return [x, y].allSatisfy { let f = $0 * 4 - ($0 * 4).rounded(.down); return f > 0.12 && f < 0.88 }
+        }
+        let use = points.indices.filter { inside(origins[$0]) }, want = sample(whole, use.map { origins[$0] })
+        func check(_ got: [[Int]], _ slack: Int, _ what: String) {
+            precondition(use.count > 20 && zip(got, want).allSatisfy { zip($0, $1).allSatisfy { abs($0 - $1) <= slack } }, "\(what), tilt \(tilt), turns \(turns)")
+        }
+        check(sample(done, use.map { points[$0] }), 6, "finished")
+        let edge = done.dataProvider!.data! as Data
+        precondition((0..<done.height).allSatisfy { y in [0, done.width - 1].allSatisfy { edge[y * done.bytesPerRow + $0 * 4 + 3] == 255 } }, "empty corner at \(tilt)")
+        view.show(board, id: "tilt \(tilt)", zoom: 1, edits: edits)
+        let content = window.contentView!, frame = view.convert(view.bounds, to: content), all = content.bounds.size
+        let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds)!
+        content.cacheDisplay(in: content.bounds, to: rep)
+        let scale = min(frame.width / size.width, frame.height / size.height), w = size.width * scale, h = size.height * scale
+        let left = frame.midX - w / 2, top = (content.isFlipped ? frame.midY : all.height - frame.midY) - h / 2
+        // The arrows and mark buttons sit over the sides and the bottom left.
+        let clear = use.indices.filter { let p = points[use[$0]]; return abs(p.x - 0.5) < 0.4 && p.y < 0.8 }
+        let seen = sample(rep.cgImage!, clear.map { let p = points[use[$0]]; return CGPoint(x: (left + p.x * w) / all.width, y: (top + p.y * h) / all.height) })
+        precondition(clear.count > 8 && zip(seen, clear.map { want[$0] }).allSatisfy { zip($0, $1).allSatisfy { abs($0 - $1) <= 14 } }, "on screen, tilt \(tilt), turns \(turns)")
+    }
+    // Edits saved before straightening existed still load.
+    let old = Data(#"{"a.jpg":{"mark":{"exposure":0.5,"contrast":0,"highlights":0,"shadows":0,"warmth":0,"saturation":0,"turns":1,"crop":[[0,0],[0.5,1]]},"date":5,"size":6}}"#.utf8)
+    let loaded = try! JSONDecoder().decode([String: EditStore.Entry].self, from: old)
+    precondition(loaded["a.jpg"]?.value == Edits(exposure: 0.5, turns: 1, crop: CGRect(x: 0, y: 0, width: 0.5, height: 1)))
+    let tilted = Edits(exposure: 0.1, tilt: 3.5)
+    precondition(try! JSONDecoder().decode(Edits.self, from: JSONEncoder().encode(tilted)) == tilted)
+
     // Four quarter turns come back to the start.
     var spun = Edits(crop: crop)
     for _ in 0..<4 { spun.turn(1) }
@@ -828,13 +876,25 @@ private func checkEditing(_ app: StillApp, _ lib: Library, _ folder: URL, _ fini
 
     // Cropping: nothing changes until it is accepted, and moving away drops it.
     press(0, "k")
+    lib.draftTilt = 6
     lib.reshape(.square)
     let square = lib.draft!, shape = lib.uncroppedSize!
     precondition(shape.height > shape.width && abs(square.width * shape.width - square.height * shape.height) < 0.5)
     await settle()
     snapshot("crop")
     press(53)
-    precondition(lib.draft == nil && lib.editing && lib.edit(lib.files[0]).crop == Edits.whole)
+    precondition(lib.draft == nil && lib.editing && lib.edit(lib.files[0]).crop == Edits.whole && lib.edit(lib.files[0]).tilt == 0)
+    // Straightening is saved with the crop, in one step.
+    press(0, "k")
+    lib.draftTilt = -3
+    press(36)
+    precondition(lib.edit(lib.files[0]).tilt == -3)
+    press(0, "k")
+    precondition(lib.draftTilt == -3)
+    press(53)
+    lib.undo()
+    await finish()
+    precondition(lib.edit(lib.files[0]).tilt == 0)
     press(0, "k")
     press(124)
     precondition(lib.draft == nil && lib.index == 1 && lib.edits[lib.files[0]]?.crop == Edits.whole)

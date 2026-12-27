@@ -66,7 +66,7 @@ extension Library {
     func pasteEdits() {
         guard let look = copiedEdits, !targets.isEmpty else { return }
         let items = targets
-        commit(items.map { item in var new = look; let old = edit(item); new.turns = old.turns; new.crop = old.crop; return (item, new) })
+        commit(items.map { item in var new = look; let old = edit(item); new.turns = old.turns; new.crop = old.crop; new.tilt = old.tilt; return (item, new) })
         say("Pasted edits to \(photoCount(items.count))", undo: true)
     }
     func toggleEditing() {
@@ -88,11 +88,12 @@ extension Library {
         info = false
         zoom = 1
         shape = .free
+        draftTilt = edit(item).tilt
         draft = edit(item).crop
     }
     func endCrop(keep: Bool) {
         guard let rect = draft, let item = current else { return }
-        if keep { var new = edit(item); new.crop = rect; commit([(item, new)]) }
+        if keep { var new = edit(item); new.crop = rect; new.tilt = draftTilt; commit([(item, new)]) }
         draft = nil
     }
 
@@ -369,6 +370,15 @@ struct EditPanel: View {
                         .help("Hold to see it without the adjustments (\\)").accessibilityLabel("Hold to see the original")
                 }
                 if lib.draft != nil {
+                    VStack(spacing: 3) {
+                        HStack {
+                            Text("Straighten")
+                            Spacer()
+                            Text(lib.draftTilt == 0 ? "0°" : String(format: "%+.1f°", lib.draftTilt)).monospacedDigit().foregroundStyle(lib.draftTilt == 0 ? Color.secondary : honey)
+                        }.font(.system(size: 12)).contentShape(Rectangle()).onTapGesture(count: 2) { lib.draftTilt = 0 }.help("Double-click to reset")
+                        Slider(value: Binding(get: { lib.draftTilt }, set: { lib.draftTilt = abs($0) < 0.2 ? 0 : ($0 * 10).rounded() / 10 }), in: -Edits.steepest...Edits.steepest)
+                            .controlSize(.small).tint(honey).labelsHidden().accessibilityLabel("Straighten")
+                    }
                     Picker("Shape", selection: Binding(get: { lib.shape }, set: { lib.reshape($0) })) {
                         ForEach(Shape.allCases, id: \.self) { Text($0.rawValue) }
                     }.controlSize(.small)

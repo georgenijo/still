@@ -15,7 +15,10 @@ struct Edits: Codable, Sendable, Hashable {
     var turns = 0
     /// The part to keep, as shares of the turned photo measured from its top left corner.
     var crop = Edits.whole
+    /// Degrees clockwise, to level a horizon. The photo is enlarged just enough to keep the frame full.
+    var tilt: Float = 0
 
+    static let steepest: Float = 20
     static let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
     static let none = Edits()
 
@@ -42,7 +45,20 @@ struct Edits: Codable, Sendable, Hashable {
     func size(_ photo: Photo) -> CGSize {
         let w = CGFloat(photo.width), h = CGFloat(photo.height)
         let full = orientation(photo.orientation) > 4 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
-        return CGSize(width: full.width * crop.width, height: full.height * crop.height)
+        let grown = growth(full)
+        return CGSize(width: full.width / grown * crop.width, height: full.height / grown * crop.height)
+    }
+    /// How much larger a tilted photo must be to cover its own frame. Output shrinks by the same amount, so no pixels are made up.
+    func growth(_ full: CGSize) -> CGFloat {
+        if tilt == 0 { return 1 }
+        let angle = CGFloat(abs(tilt)) * .pi / 180
+        // A touch more keeps the corners from blending with nothing.
+        return (cos(angle) + sin(angle) * max(full.width / full.height, full.height / full.width)) * 1.002
+    }
+    /// All the turning there is, for a photo centered on the origin.
+    func turning(_ camera: Int) -> CGAffineTransform {
+        let turn = StageView.turn(orientation(camera))
+        return tilt == 0 ? turn : turn.concatenating(CGAffineTransform(rotationAngle: -CGFloat(tilt) * .pi / 180))
     }
     /// The crop as a share of the stored pixels, before any turning, measured from the bottom left.
     func stored(_ camera: Int) -> CGRect {
@@ -51,6 +67,25 @@ struct Edits: Codable, Sendable, Hashable {
         let middle = CGPoint(x: crop.midX - 0.5, y: 0.5 - crop.midY).applying(StageView.turn(turn).inverted())
         let size = turn > 4 ? CGSize(width: crop.height, height: crop.width) : crop.size
         return CGRect(x: middle.x + 0.5 - size.width / 2, y: middle.y + 0.5 - size.height / 2, width: size.width, height: size.height)
+    }
+}
+
+/// Values missing from files saved by an earlier version keep their defaults.
+extension Edits {
+    private enum CodingKeys: String, CodingKey { case exposure, contrast, highlights, shadows, warmth, saturation, turns, crop, tilt }
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        func read(_ key: CodingKeys) throws -> Float { try box.decodeIfPresent(Float.self, forKey: key) ?? 0 }
+        exposure = try read(.exposure)
+        contrast = try read(.contrast)
+        highlights = try read(.highlights)
+        shadows = try read(.shadows)
+        warmth = try read(.warmth)
+        saturation = try read(.saturation)
+        turns = try box.decodeIfPresent(Int.self, forKey: .turns) ?? 0
+        crop = try box.decodeIfPresent(CGRect.self, forKey: .crop) ?? Edits.whole
+        tilt = try read(.tilt)
     }
 }
 
@@ -133,7 +168,14 @@ final class Darkroom: @unchecked Sendable {
     /// The finished photo as an ordinary image, turned and cropped. For thumbnails and export.
     static func geometry(_ width: Int, _ height: Int, _ camera: Int, _ edits: Edits) -> (turn: CGAffineTransform, full: CGSize, part: CGRect) {
         let orientation = edits.orientation(camera)
-        let full = orientation > 4 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        let whole = orientation > 4 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        let grown = edits.growth(whole), full = CGSize(width: whole.width / grown, height: whole.height / grown)
+        if edits.tilt != 0 {
+            // Rounded inward, so the edges never reach past the photo.
+            let left = (edits.crop.minX * full.width).rounded(.up), low = ((1 - edits.crop.maxY) * full.height).rounded(.up)
+            let part = CGRect(x: left, y: low, width: max(1, (edits.crop.maxX * full.width).rounded(.down) - left), height: max(1, ((1 - edits.crop.minY) * full.height).rounded(.down) - low))
+            return (edits.turning(camera), full, part)
+        }
         let x = (edits.crop.minX * full.width).rounded(), y = (edits.crop.minY * full.height).rounded()
         let w = max(1, (edits.crop.maxX * full.width).rounded() - x), h = max(1, (edits.crop.maxY * full.height).rounded() - y)
         return (StageView.turn(orientation), full, CGRect(x: x, y: full.height - y - h, width: w, height: h))
@@ -153,8 +195,8 @@ final class Darkroom: @unchecked Sendable {
         if shape.turn.isIdentity && shape.part.size == shape.full { return image }
         guard let ctx = CGContext(data: nil, width: Int(shape.part.width), height: Int(shape.part.height), bitsPerComponent: 8, bytesPerRow: 0,
                                   space: space, bitmapInfo: info) else { return nil }
-        // Whole pixels only move here, so nothing is resampled.
-        ctx.interpolationQuality = .none
+        // Without a tilt, whole pixels only move and nothing is resampled.
+        ctx.interpolationQuality = edits.tilt == 0 ? .none : .high
         ctx.translateBy(x: shape.full.width / 2 - shape.part.minX, y: shape.full.height / 2 - shape.part.minY)
         ctx.concatenate(shape.turn)
         let w = CGFloat(image.width), h = CGFloat(image.height)
