@@ -507,7 +507,7 @@ final class Library: ObservableObject {
                 guard let self, comparing, compared.contains(item) else { return }
                 if let full { tiles[item.id] = full.lighter } else { tiles[item.id] = nil; unreadable.insert(item.id) }
                 // Several huge photos at full size would fill memory.
-                if full?.isHuge == true { photos.pin(compared.filter { tiles[$0.id]?.isHuge != true }) }
+                if full?.isHuge == true { photos.pin(compared.filter { self.tiles[$0.id]?.isHuge != true }) }
                 if item == current { photo = tiles[item.id] }
             })
         }
