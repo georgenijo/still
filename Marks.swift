@@ -111,7 +111,7 @@ extension Library {
         let leaves = !filter.shows(mark)
         refreshMarks()
         // In a filtered list the next photo has already slid into place.
-        if !grid && mark != nil && !leaves && !last { step(1) }
+        if !grid && !comparing && mark != nil && !leaves && !last { step(1) }
     }
 
     func restoreMarks(_ old: [(path: String, entry: MarkStore.Entry?)]) {

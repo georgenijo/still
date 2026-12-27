@@ -7,10 +7,12 @@ import VideoToolbox
 
 struct Photo: @unchecked Sendable {
     /// Layer contents, largest first, each half the size of the one before.
-    let levels: [Any]
+    private(set) var levels: [Any]
     let width: Int
     let height: Int
-    let cost: Int
+    private(set) var cost: Int
+    /// How many of the largest levels were dropped to save memory.
+    private var dropped = 0
     /// EXIF orientation still to be applied when drawing. Thumbnails are already upright.
     var orientation = 1
     var pixels: String?
@@ -99,9 +101,20 @@ struct Photo: @unchecked Sendable {
         return surface
     }
 
+    var isHuge: Bool { width * height > 60_000_000 }
+    /// Half size for huge photos, for when several are on screen.
+    var lighter: Photo {
+        guard isHuge, dropped == 0, levels.count > 1, let first = levels[0] as? IOSurface else { return self }
+        var copy = self
+        copy.levels.removeFirst()
+        copy.dropped = 1
+        copy.cost -= first.allocationSize
+        return copy
+    }
+
     /// The smallest level that still has enough pixels when drawn at `scale` device pixels per image pixel.
     func level(_ scale: CGFloat) -> Any {
-        var scale = scale, i = 0
+        var scale = scale * CGFloat(1 << dropped), i = 0
         while i + 1 < levels.count && scale <= 0.5 { i += 1; scale *= 2 }
         return levels[i]
     }
