@@ -95,6 +95,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func key(_ event: NSEvent) -> Bool {
         // Holding Delete, with or without ⌘, or a mark key must not run through the folder.
         if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u", "c", "e", "k", "[", "]"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
+        // Letters belong to the search field while it is being typed in.
+        if window.firstResponder is NSText { return false }
         guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
         // Buttons and sliders reached with the keyboard need these themselves.
         if [36, 49, 123, 124, 125, 126].contains(event.keyCode), let focus = window.firstResponder as? NSView,
@@ -119,6 +121,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             else if lib.grid { lib.openSelected() }
             else if lib.zoom > 1 { lib.setZoom(1) }
             else if lib.info { lib.info = false }
+            else if lib.find != nil { lib.search(nil) }
             else if lib.comparing { lib.stopComparing() }
             else if lib.editing { lib.toggleEditing() }
             else if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
@@ -130,6 +133,9 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             case "c": lib.compare()
             case "e": lib.toggleEditing()
             case "k": lib.beginCrop()
+            case "a":
+                guard lib.editing else { return false }
+                lib.autoAdjust()
             case "[": lib.rotate(-1)
             case "]": lib.rotate(1)
             case "\\": lib.peeking = !lib.grid
@@ -196,6 +202,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle:"Copy",action:#selector(NSText.copy(_:)),keyEquivalent:"c")
         edit.addItem(withTitle:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
         edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
+        edit.addItem(.separator())
+        command(edit,"Find…",#selector(find),"f")
         let view = submenu("View")
         for (n, filter) in Filter.allCases.enumerated() {
             command(view,"Show \(filter.rawValue)",#selector(setFilter(_:)),"\(n + 1)")
@@ -210,6 +218,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         command(view,"Zoom Out",#selector(zoomOut),"-")
         command(view,"Fit to Window",#selector(fit),"0")
         command(view,"Toggle Full Screen",#selector(full),"f")
+        view.items.last!.keyEquivalentModifierMask = [.command, .control]
         let win = submenu("Window")
         win.addItem(withTitle:"Minimize",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
         NSApp.windowsMenu = win
@@ -255,9 +264,11 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(undoLast) {
             item.title = lib.undos.last.map { "Undo \($0.verb)" } ?? "Undo"
-            return NSApp.modalWindow == nil && !lib.undos.isEmpty
+            return NSApp.modalWindow == nil && !lib.undos.isEmpty && !(window.firstResponder is NSText)
         }
         if NSApp.modalWindow != nil { return false }
+        // While typing, ⌘Delete edits the text and must never trash a photo.
+        if window.firstResponder is NSText, item.action == #selector(trash(_:)) { return false }
         switch item.action {
         case #selector(rename(_:)): return lib.targets.count == 1
         case #selector(moveTo(_:)), #selector(copyTo(_:)), #selector(trash(_:)), #selector(reveal(_:)), #selector(copy(_:)): return !lib.targets.isEmpty
@@ -289,6 +300,11 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func reload() { if let folder = lib.root { lib.open(folder) } }
     @objc func reveal(_ sender: Any?) { lib.reveal(items(sender)) }
     @objc func details() { if lib.grid { lib.openSelected() }; lib.info.toggle() }
+    @objc func find() {
+        guard !lib.all.isEmpty else { return }
+        if lib.find == nil { lib.search("") }
+        lib.findAgain += 1
+    }
     @objc func editPhoto() { lib.toggleEditing() }
     @objc func crop() { lib.beginCrop() }
     @objc func rotateLeft() { lib.rotate(-1) }

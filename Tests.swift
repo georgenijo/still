@@ -182,6 +182,10 @@ func runTests(_ lib: Library) {
         await settle()
         checkDarkroom(window)
         checkCrop()
+        checkAuto()
+        await checkFind(app, lib, folder, finish, settle, snapshot)
+        await checkMoving(lib, folder, settle)
+        precondition(names() == all && lib.find == nil)
         await checkEditing(app, lib, folder, finish, settle, snapshot)
         precondition(names() == all && !lib.editing && lib.edits.entries.isEmpty)
 
@@ -279,6 +283,34 @@ func runTests(_ lib: Library) {
         precondition(tiles.allSatisfy { abs(spot($0).x - spot(tiles[0]).x) < 0.001 && abs(spot($0).y - spot(tiles[0]).y) < 0.001 })
         lib.stopComparing(toGrid: false)
 
+        // Typing a search: letters and ⌘Delete go to the text, never to the photos.
+        @MainActor func type(_ text: String, _ code: UInt16 = 0, _ flags: NSEvent.ModifierFlags = []) async {
+            precondition(NSApp.isActive && window.isKeyWindow, "Another app came to the front during the test. Try again.")
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                NSApp.postEvent(NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!, atStart: false)
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        lib.select(4)
+        precondition(shortcut("f"))
+        await settle()
+        for key in ["x", "p"] { await type(key) }
+        precondition(lib.find == "xp" && lib.files.isEmpty && lib.picks == 0 && lib.rejects == 0, "find \(lib.find ?? "nil"), rejects \(lib.rejects)")
+        await type("\u{7f}", 51, .command)
+        precondition(lib.all.count == 26 && lib.undos.last?.verb != "Trash" && fm.fileExists(atPath: folder.path + "/Frame 5.jpg"))
+        lib.search("")
+        await settle()
+        for key in ["2", "4"] { await type(key) }
+        precondition(names() == ["Frame 24.jpg"], "\(lib.find ?? "nil") \(names())")
+        await type("\u{1b}", 53)
+        precondition(lib.find == nil && lib.files.count == 26, "\(lib.find ?? "nil")")
+        await settle()
+        await type("x")
+        precondition(lib.rejects == 1, "Keys should reach the photos again")
+        lib.undo()
+        await finish()
+
         // Dragging a slider is one undo step. Dragging a corner of the crop frame changes just that corner.
         @MainActor func drag(_ view: NSView, _ from: CGPoint, _ to: CGPoint) async {
             precondition(NSApp.isActive && window.isKeyWindow, "Another app came to the front during the test. Try again.")
@@ -344,7 +376,7 @@ func runTests(_ lib: Library) {
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): find, auto, moving pictures, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -900,6 +932,99 @@ private func checkDirect() {
         }
     }
     precondition(!HEIF.isComplete(Data([0, 0, 0])) && !HEIF.isComplete(Data([0, 0, 0, 1, 0, 0, 0, 0])) && !HEIF.isComplete(Data([0, 0, 0, 4, 1, 1, 1, 1])))
+}
+
+private func checkAuto() {
+    func photo(_ low: CGFloat, _ high: CGFloat) -> Photo {
+        Photo(surfaces: canvas(512, 256) { ctx in
+            for x in 0..<512 { let v = low + (high - low) * CGFloat(x) / 511; ctx.setFillColor(CGColor(srgbRed: v, green: v, blue: v, alpha: 1)); ctx.fill(CGRect(x: x, y: 0, width: 1, height: 256)) }
+        })!
+    }
+    func middle(_ photo: Photo, _ edits: Edits) -> Float {
+        let from = photo.levels[0] as! IOSurface, out = Photo.surface(from.width, from.height, from.colorSpace!)!
+        precondition(Darkroom.shared!.develop(from, into: out, edits))
+        return Float(sample(CGImage.read(out), [CGPoint(x: 0.5, y: 0.5)])[0][0]) / 255
+    }
+    let dark = photo(0, 0.4), bright = photo(0.55, 1), good = photo(0.12, 0.88)
+    let lift = Auto.adjust(dark)!, lower = Auto.adjust(bright)!
+    precondition(lift.exposure > 0.2 && middle(dark, lift) > 0.32 && middle(dark, lift) < 0.6, "\(lift) \(middle(dark, lift))")
+    precondition(lower.exposure < 0 && middle(bright, lower) < 0.76 && middle(bright, lower) > 0.4, "\(lower) \(middle(bright, lower))")
+    precondition(Auto.adjust(good) == Edits.none, "\(Auto.adjust(good)!)")
+    precondition(Auto.adjust(photo(0.3, 0.3)) == Edits.none && Auto.adjust(photo(0, 0)) == Edits.none)
+}
+
+@MainActor
+private func checkFind(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish: @MainActor () async -> Void,
+                       _ settle: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    lib.select(10)
+    let here = lib.current!
+    lib.search("")
+    precondition(lib.files.count == 26 && lib.current == here)
+    lib.search("FRAME 2")
+    precondition(lib.files.map(\.name) == ["Frame 2.jpg", "Frame 20.jpg", "Frame 21.jpg", "Frame 22.jpg", "Frame 23.jpg", "Frame 24.jpg", "Frame 25.jpg", "Frame 26.jpg"])
+    await settle()
+    snapshot("find")
+    // The subfolder counts, and so does the filter.
+    lib.search("set/")
+    precondition(lib.files.map(\.name) == ["Frame 25.jpg", "Frame 26.jpg"])
+    lib.select(0)
+    _ = app.handle(0, "p")
+    lib.show(.picks)
+    precondition(lib.files.map(\.name) == ["Frame 25.jpg"])
+    lib.search("Frame 1")
+    precondition(lib.files.isEmpty && lib.targets.isEmpty)
+    lib.trash()
+    await settle()
+    snapshot("find-none")
+    lib.show(.all)
+    precondition(lib.files.count == 11)
+    // Emptying the results and closing the search returns to the photo from before.
+    lib.search(nil)
+    lib.select(10)
+    lib.search("nothing like this")
+    precondition(lib.files.isEmpty && lib.current == nil)
+    lib.search(nil)
+    precondition(lib.current == here && lib.files.count == 26)
+    lib.search("Frame 3")
+    _ = app.handle(53, "")
+    precondition(lib.find == nil)
+    lib.undo()
+    await finish()
+    precondition(lib.picks == 0)
+    lib.undos = []
+    lib.marks.flush()
+}
+
+@MainActor
+private func checkMoving(_ lib: Library, _ folder: URL, _ settle: @MainActor () async -> Void) async {
+    let dir = folder.appendingPathComponent("Moving")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let out = CGImageDestinationCreateWithURL(dir.appendingPathComponent("1.gif") as CFURL, "com.compuserve.gif" as CFString, 3, nil)!
+    CGImageDestinationSetProperties(out, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+    for n in 0..<3 {
+        let frame = canvas(200, 100) { $0.setFillColor(CGColor(srgbRed: n == 0 ? 1 : 0, green: n == 1 ? 1 : 0, blue: n == 2 ? 1 : 0, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: 200, height: 100)) }
+        CGImageDestinationAddImage(out, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
+    }
+    CGImageDestinationFinalize(out)
+    try! FileManager.default.copyItem(at: folder.appendingPathComponent("Frame 1.jpg"), to: dir.appendingPathComponent("2.jpg"))
+    lib.open(dir)
+    await settle()
+    let window = (NSApp.delegate as! StillApp).window!
+    precondition(lib.photo?.moves == true && lib.photo?.width == 200)
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        var seen = Set<[Int]>()
+        for _ in 0..<40 {
+            if let frame = findAll(StageView.self, window.contentView!).first?.frameShown { seen.insert(sample(frame, [CGPoint(x: 0.5, y: 0.5)])[0].map { $0 > 127 ? 1 : 0 }) }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(seen.count == 3, "saw \(seen)")
+    }
+    lib.step(1)
+    await settle()
+    precondition(lib.photo?.moves == false && findAll(StageView.self, window.contentView!)[0].frameShown == nil)
+    try! FileManager.default.removeItem(at: dir)
+    lib.open(folder)
+    await settle()
 }
 
 private func checkSorting() {

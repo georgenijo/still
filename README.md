@@ -32,7 +32,7 @@ The first search reads every photo in the folder, which takes a while on a slow 
 
 ## Editing
 
-Press E to adjust exposure, contrast, highlights, shadows, warmth and saturation, or to rotate and crop. Double-click a slider's name to reset it, and hold \ to see the photo without the adjustments. ⌘Z undoes each change.
+Press E to adjust exposure, contrast, highlights, shadows, warmth and saturation, or to rotate and crop. **Auto** (A while editing) balances the light for you. Double-click a slider's name to reset it, and hold \ to see the photo without the adjustments. ⌘Z undoes each change.
 
 The original file never changes. Edits are saved on your Mac in `~/Library/Application Support/local.still.viewer/edits.json`, follow photos you rename or move in Still, and show only in Still. Copying or dragging a photo out gives you the original.
 
@@ -90,6 +90,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | ⌘A | Select all in the grid |
 | F | Full screen |
 | I | Photo details |
+| ⌘F | Find by name or subfolder |
 | ⌘O | Open a folder |
 | ⌘R | Rescan the folder |
 | ⌘J | Show in Finder |
