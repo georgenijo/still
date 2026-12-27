@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -112,12 +113,15 @@ struct Scan: Sendable {
         report(scan)
     }
 
+    /// Leaves out types ImageIO can't open, such as SVG.
+    private static let readable = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
     // NSCache does its own locking.
     nonisolated(unsafe) private static let known = NSCache<NSString, NSNumber>()
     static func isImage(_ ext: String) -> Bool {
         if ext.isEmpty { return false }
         if let hit = known.object(forKey: ext as NSString) { return hit.boolValue }
-        let image = UTType(filenameExtension: ext)?.conforms(to: .image) == true
+        let type = UTType(filenameExtension: ext)
+        let image = type?.conforms(to: .image) == true && (readable.contains(type!.identifier) || type!.conforms(to: .rawImage))
         known.setObject(image as NSNumber, forKey: ext as NSString)
         return image
     }
@@ -161,11 +165,13 @@ final class Library: ObservableObject {
 
     private var scanTask: Task<Void, Never>?
     private var tickets = [Loader.Ticket?]()
-    private var roughTicket: Loader.Ticket?
     private var shown: String?
-    private var touched = false
+    /// Counts what the user does to move around, so a finished file action knows whether to leave them alone.
+    private(set) var steps = 0
     private var anchor = 0
+    // Changes made since the last scan began, which its results may not include.
     private var gone = Set<String>()
+    private var fresh = [String: Item]()
 
     // File actions, see Files.swift.
     var pending: Task<Void, Never>?
@@ -192,7 +198,6 @@ final class Library: ObservableObject {
         } else if let drive = volumes.first(where: { $0.lastPathComponent == "Untitled" }) {
             open(drive)
         }
-        Task.detached(priority: .background) { DiskCache.standard.prune(limit: 1 << 30) }
         #endif
     }
     func choose() {
@@ -211,19 +216,26 @@ final class Library: ObservableObject {
         let rescan = root?.path == path && !files.isEmpty
         busy = true
         gone = []
+        fresh = [:]
         if !rescan {
             root = folder
             message = nil
             skipped = 0
             grid = false
-            touched = false
+            steps += 1
             replace([], focus: 0)
         }
+        #if !TESTING
+        Task.detached(priority: .background) { DiskCache.standard.prune(limit: 1 << 30) }
+        #endif
         scanTask = Task {
             for await scan in Scan.stream(folder, order: order) {
                 if Task.isCancelled { return }
                 if rescan && !scan.done { continue }
                 var list = gone.isEmpty ? scan.items : scan.items.filter { !gone.contains($0.path) }
+                if !fresh.isEmpty && scan.error == nil {
+                    list = order.sorted(list.filter { fresh[$0.path] == nil } + fresh.values)
+                }
                 if scan.done {
                     busy = false
                     skipped = scan.skipped
@@ -233,10 +245,9 @@ final class Library: ObservableObject {
                     if !list.isEmpty { UserDefaults.standard.set(folder.path, forKey: "folder") }
                     #endif
                 }
-                let keep = touched || rescan ? current?.path : nil
-                let chosen = Set(selected.map { files[$0].path })
-                replace(list, focus: keep.flatMap { path in list.firstIndex { $0.path == path } } ?? (rescan ? index : 0),
-                        selecting: touched || rescan ? chosen : [])
+                // The photo on screen stays put as more arrive. Delete must never hit one that just slid in.
+                let shown = current?.path
+                replace(list, focus: list.firstIndex { $0.path == shown } ?? index, selecting: chosen)
             }
         }
     }
@@ -246,7 +257,6 @@ final class Library: ObservableObject {
         UserDefaults.standard.set(new.rawValue, forKey: "order")
         #endif
         let path = current?.path
-        let chosen = Set(selected.map { files[$0].path })
         let list = new.sorted(files)
         replace(list, focus: list.firstIndex { $0.path == path } ?? 0, selecting: chosen)
     }
@@ -257,33 +267,53 @@ final class Library: ObservableObject {
         files = list
         version += 1
         index = max(0, min(focus, list.count - 1))
-        anchor = index
         selected = selecting.isEmpty ? [] : IndexSet(list.indices.filter { selecting.contains(list[$0].path) })
         if selected.isEmpty && !list.isEmpty { selected = [index] }
+        if let first = selected.first, !selected.contains(index) { index = selected.integerGreaterThan(index) ?? first }
+        anchor = index
         if list.isEmpty { grid = false }
         show()
     }
-    func drop(_ items: [Item]) {
-        let paths = Set(items.map(\.path))
+    private var chosen: Set<String> { Set(selected.map { files[$0].path }) }
+
+    func drop(_ list: [String]) {
+        let paths = Set(list)
         gone.formUnion(paths)
+        paths.forEach { fresh[$0] = nil }
         guard files.contains(where: { paths.contains($0.path) }) else { return }
         let before = files.prefix(index).reduce(0) { $0 + (paths.contains($1.path) ? 0 : 1) }
-        replace(files.filter { !paths.contains($0.path) }, focus: before)
+        replace(files.filter { !paths.contains($0.path) }, focus: before, selecting: chosen.subtracting(paths))
     }
-    /// Adds files that belong to the open folder, and moves to the first of them when asked.
-    func insert(_ paths: [String], focus: Bool) {
-        guard let root else { return }
+    private func items(_ paths: [String]) -> [Item] {
+        guard let root else { return [] }
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        gone.subtract(paths)
-        let have = Set(files.map(\.path))
-        let new = Set(paths).filter { $0.hasPrefix(prefix) && !have.contains($0) && Scan.isImage(($0 as NSString).pathExtension) }
+        return Set(paths).filter { $0.hasPrefix(prefix) && Scan.isImage(($0 as NSString).pathExtension) }
             .compactMap { Item(file: $0, root: root.path) }
+    }
+    /// Adds files that belong to the open folder. Leaves the user where they are unless asked to focus.
+    func insert(_ paths: [String], focus: Bool) {
+        let have = Set(files.map(\.path))
+        let new = items(paths).filter { !have.contains($0.path) }
+        gone.subtract(paths)
+        for item in new { fresh[item.path] = item }
         guard !new.isEmpty else { return }
         let list = order.sorted(files + new)
-        let added = Set(new.map(\.path))
-        let old = current?.path
+        let added = Set(new.map(\.path)), old = current?.path
         let position = list.firstIndex { focus ? added.contains($0.path) : $0.path == old } ?? 0
-        replace(list, focus: position, selecting: focus ? added : [])
+        replace(list, focus: position, selecting: focus ? added : chosen)
+    }
+    /// Follows renamed files, keeping the same photos shown and selected.
+    func relocate(_ moves: [Move]) {
+        let names = Dictionary(moves.map { ($0.from, $0.to) }, uniquingKeysWith: { $1 })
+        let new = items(moves.map(\.to)), arrived = Set(new.map(\.path))
+        gone.formUnion(names.keys)
+        gone.subtract(arrived)
+        names.keys.forEach { fresh[$0] = nil }
+        for item in new { fresh[item.path] = item }
+        guard !new.isEmpty else { return }
+        let shown = current.map { names[$0.path] ?? $0.path }, keep = Set(chosen.map { names[$0] ?? $0 })
+        let list = order.sorted(files.filter { names[$0.path] == nil && !arrived.contains($0.path) } + new)
+        replace(list, focus: list.firstIndex { $0.path == shown } ?? index, selecting: keep)
     }
 
     // MARK: Moving around
@@ -300,38 +330,38 @@ final class Library: ObservableObject {
         if shown != item.id { zoom = 1 }
         shown = item.id
         failed = false
-        let old = tickets, oldRough = roughTicket
+        let old = tickets
         tickets = []
-        roughTicket = nil
-        let around = files.count > 1 ? [direction, 2 * direction, -direction].map { files[((index + $0) % files.count + files.count) % files.count] } : []
+        let around = (files.count > 1 ? [direction, 2 * direction, -direction] : [])
+            .map { files[((index + $0) % files.count + files.count) % files.count] }.filter { $0 != item }
         photos.pin([item] + around)
         photo = photos.cached(item) ?? thumbs.cached(item)
         if photo == nil {
-            roughTicket = thumbs.load(item) { [weak self] rough in
-                guard let self, shown == item.id, let rough, photo == nil || photo?.preview == true else { return }
+            thumbs.glance(item) { [weak self] rough in
+                guard let self, shown == item.id, !failed, photo == nil || photo?.preview == true else { return }
                 photo = rough
             }
         }
         tickets.append(photos.load(item) { [weak self] full in
             guard let self, shown == item.id else { return }
             if let full { photo = full } else { photo = nil; failed = true }
+            // Huge photos keep one neighbor, to limit memory.
+            if let full, full.width * full.height > 60_000_000 { photos.pin([item] + around.prefix(1)) }
         })
-        for near in around where near != item { tickets.append(photos.load(near, urgent: false)) }
+        // Started together. Waiting for the current photo first made HEIC slower, not faster.
+        for near in around { tickets.append(photos.load(near, urgent: false)) }
         // Cancelled last, so work that is still wanted carries over.
         old.forEach(photos.cancel)
-        thumbs.cancel(oldRough)
     }
     private func cancelLoads() {
         tickets.forEach(photos.cancel)
         tickets = []
-        thumbs.cancel(roughTicket)
-        roughTicket = nil
     }
     func retry() { shown = nil; show() }
 
     func select(_ position: Int) {
         guard files.indices.contains(position) else { return }
-        touched = true
+        steps += 1
         let back = position == index - 1 || (index == 0 && position == files.count - 1 && position > 1)
         index = position
         anchor = position
@@ -348,17 +378,17 @@ final class Library: ObservableObject {
         if extend { self.extend(to: to) } else { select(to) }
     }
     func extend(to: Int) {
-        touched = true
+        steps += 1
         index = to
         selected = IndexSet(integersIn: min(anchor, to)...max(anchor, to))
     }
     /// Selection made with the mouse.
     func setSelection(_ new: IndexSet, focus: Int?) {
-        touched = true
+        steps += 1
         selected = new
         if let focus, files.indices.contains(focus) {
             index = focus
-            if new.count <= 1 { anchor = focus }
+            anchor = focus
         }
     }
     func selectAll() {
@@ -378,7 +408,8 @@ final class Library: ObservableObject {
         guard current != nil else { return }
         if grid { openSelected() } else { selected = [index]; anchor = index; grid = true }
     }
-    func reveal() {
-        if !targets.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(targets.map(\.url)) }
+    func reveal(_ chosen: [Item]? = nil) {
+        let items = chosen ?? targets
+        if !items.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(items.map(\.url)) }
     }
 }

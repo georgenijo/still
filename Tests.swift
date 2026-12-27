@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import IOSurface
 
 @MainActor
@@ -50,6 +51,7 @@ func runTests(_ lib: Library) {
         @MainActor func names() -> [String] { lib.files.map(\.name) }
         checkSorting()
         checkOrientation()
+        checkDecoding()
         await settle()
         precondition(lib.files.count == 26 && lib.photo != nil && lib.files[1].name == "Frame 2.jpg")
         _ = app.handle(123,"")
@@ -165,7 +167,13 @@ func runTests(_ lib: Library) {
         lib.sort(by: .name)
         precondition(names() == all)
 
-        // Real clicks and menu shortcuts.
+        await checkSafety(app, lib, folder.appendingPathComponent("Safety"), finish)
+        lib.open(folder)
+        await settle()
+        precondition(names() == all && !lib.failed)
+
+        // Real clicks and menu shortcuts. These need the window on screen: STILL_TEST_WINDOW=1.
+        if StillApp.showsTests {
         @MainActor func find<T: NSView>(_ type: T.Type, _ view: NSView) -> T? { view as? T ?? view.subviews.reduce(nil) { $0 ?? find(type, $1) } }
         @MainActor func click(_ view: NSView, _ point: CGPoint, count: Int = 1, _ flags: NSEvent.ModifierFlags = []) async {
             func event(_ type: NSEvent.EventType) -> NSEvent {
@@ -211,10 +219,12 @@ func runTests(_ lib: Library) {
         await click(strip, CGPoint(x: (strip.collectionViewLayout as! UniformLayout).frame(6).midX, y: 43))
         precondition(lib.index == 6 && lib.zoom == 1)
 
+        }
+
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed: clicks, shortcuts, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -259,9 +269,213 @@ private func checkOrientation() {
 }
 
 private extension CGImage {
-    static func read(_ s: IOSurface) -> CGImage {
+    static func read(_ s: IOSurface, _ space: CFString = CGColorSpace.sRGB) -> CGImage {
         CGContext(data: s.baseAddress, width: s.width, height: s.height, bitsPerComponent: 8, bytesPerRow: s.bytesPerRow,
-                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                  space: CGColorSpace(name: space)!,
                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!.makeImage()!
+    }
+}
+
+/// Situations where a photo could be lost, overwritten, or acted on by mistake.
+@MainActor
+private func checkSafety(_ app: StillApp, _ lib: Library, _ dir: URL, _ finish: @MainActor () async -> Void) async {
+    let fm = FileManager.default
+    let sample = try! Data(contentsOf: dir.deletingLastPathComponent().appendingPathComponent("Frame 1.jpg"))
+    func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
+    func write(_ names: String...) { for name in names { try! sample.write(to: URL(fileURLWithPath: path(name))) } }
+    func exists(_ name: String) -> Bool { fm.fileExists(atPath: path(name)) }
+    @MainActor func names() -> [String] { lib.files.map(\.name) }
+    @MainActor func reopen() async {
+        lib.undos = []
+        lib.open(dir.appendingPathComponent("none"))
+        lib.open(dir)
+        while lib.busy { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+    try! fm.createDirectory(at: dir.appendingPathComponent("Other"), withIntermediateDirectories: true)
+    write("1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg", "6.jpg")
+    try! Data("<svg/>".utf8).write(to: URL(fileURLWithPath: path("drawing.svg")))
+    await reopen()
+    precondition(names() == ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg", "6.jpg"])
+
+    // A finished rename or move leaves the user where they went.
+    lib.rename(lib.files[0], to: "9")
+    lib.select(4)
+    await finish()
+    precondition(lib.current?.name == "5.jpg" && names().last == "9.jpg")
+    lib.undo()
+    lib.select(2)
+    await finish()
+    precondition(lib.current?.name == "4.jpg" && names().first == "1.jpg")
+    lib.select(0)
+    lib.send(to: path("Other"), copy: false)
+    precondition(lib.current?.name == "2.jpg")
+    lib.toggleGrid()
+    lib.setSelection([1, 2, 3], focus: 3)
+    await finish()
+    precondition(lib.targets.map(\.name) == ["3.jpg", "4.jpg", "5.jpg"], "\(lib.targets.map(\.name))")
+    lib.undo()
+    lib.setSelection([2, 3], focus: 3)
+    await finish()
+    precondition(lib.targets.map(\.name) == ["4.jpg", "5.jpg"] && exists("1.jpg"), "\(lib.targets.map(\.name))")
+    // Shift extends from the last ⌘-clicked photo.
+    lib.setSelection([0], focus: 0)
+    lib.setSelection([0, 3], focus: 3)
+    lib.extend(to: 5)
+    precondition(lib.selected == [3, 4, 5])
+    lib.openSelected()
+
+    // Holding Delete, with or without ⌘, does nothing more. Keys with no use are passed on.
+    func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], held: Bool = false) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: app.window.windowNumber, context: nil,
+                         characters: "", charactersIgnoringModifiers: "", isARepeat: held, keyCode: code)!
+    }
+    precondition(app.key(press(51, .command, held: true)) && app.key(press(51, held: true)) && !app.key(press(51, .command)))
+    precondition(!app.key(press(36)))
+    await finish()
+    precondition(lib.files.count == 6)
+
+    // An undo that can no longer work doesn't block the ones before it.
+    lib.rename(lib.files[0], to: "7")
+    await finish()
+    lib.select(0)
+    lib.trash()
+    await finish()
+    try! fm.removeItem(atPath: lib.undos.last!.moves[0].to)
+    lib.undo()
+    await finish()
+    precondition(lib.toast?.problem == true && lib.undos.count == 1)
+    lib.undo()
+    await finish()
+    precondition(exists("1.jpg") && !exists("7.jpg") && lib.undos.isEmpty)
+    // Undo leaves a different file alone.
+    write("2.jpg")
+    await reopen()
+    lib.select(0)
+    lib.send(to: path("Other"), copy: false)
+    await finish()
+    try! fm.removeItem(atPath: path("Other/1.jpg"))
+    try! Data("else".utf8).write(to: URL(fileURLWithPath: path("Other/1.jpg")))
+    lib.undo()
+    await finish()
+    precondition(!exists("1.jpg") && exists("Other/1.jpg") && lib.undos.isEmpty)
+    try! fm.removeItem(atPath: path("Other/1.jpg"))
+
+    // Files that belong to a photo go with it, unless another photo still needs them.
+    write("P.jpg", "P.png", "P.xmp", "P.jpg.xmp", "P.mov", "Other/P.jpg")
+    await reopen()
+    lib.select(lib.files.firstIndex { $0.path == path("P.jpg") }!)
+    lib.trash()
+    await finish()
+    precondition(!exists("P.jpg") && !exists("P.jpg.xmp") && exists("P.xmp") && exists("P.png") && exists("P.mov"))
+    lib.undo()
+    await finish()
+    precondition(exists("P.jpg") && exists("P.jpg.xmp"))
+    lib.rename(lib.files.first { $0.path == path("P.jpg") }!, to: "Q")
+    await finish()
+    precondition(["Q.jpg", "Q.png", "Q.xmp", "Q.jpg.xmp", "P.mov"].allSatisfy(exists) && !exists("P.jpg"))
+    lib.undo()
+    await finish()
+    precondition(["P.jpg", "P.png", "P.xmp", "P.jpg.xmp"].allSatisfy(exists) && !exists("Q.jpg"))
+    lib.send(lib.files.filter { $0.name.hasPrefix("P.") && !$0.path.contains("Other") }, to: path("Other"), copy: false)
+    await finish()
+    precondition(["P 2.jpg", "P 2.png", "P 2.xmp", "P 2.jpg.xmp", "P.jpg"].allSatisfy { exists("Other/" + $0) } && !exists("P.xmp") && exists("P.mov"))
+    lib.undo()
+    await finish()
+    precondition(["P.jpg", "P.png", "P.xmp", "P.jpg.xmp", "Other/P.jpg"].allSatisfy(exists))
+
+    // Never replace a file another program creates at the same moment.
+    let trials = 400
+    func race() -> Int {
+        var lost = 0
+        for i in 0..<trials {
+            let from = dir.appendingPathComponent("from").path, to = dir.appendingPathComponent("race \(i)").path
+            try! Data("mine".utf8).write(to: URL(fileURLWithPath: from))
+            let group = DispatchGroup()
+            nonisolated(unsafe) var theirs = false
+            DispatchQueue.global().async(group: group) {
+                let f = Darwin.open(to, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+                if f >= 0 { theirs = Darwin.write(f, "theirs", 6) == 6; close(f) }
+            }
+            try? FileWork.move(from, to: to)
+            group.wait()
+            if theirs && (try? String(contentsOfFile: to, encoding: .utf8)) != "theirs" { lost += 1 }
+            unlink(from)
+            unlink(to)
+        }
+        return lost
+    }
+    let lost = race()
+    precondition(lost == 0, "\(lost) of \(trials) overwritten")
+
+    // Changes made while a scan is running survive its results.
+    for i in 0..<300 { write("many \(i).jpg") }
+    lib.open(dir)
+    for item in lib.files.prefix(3) { lib.rename(item, to: "early " + item.name) }
+    await finish()
+    while lib.busy { try? await Task.sleep(for: .milliseconds(5)) }
+    precondition(names().count { $0.hasPrefix("early") } == 3 && Set(names()).count == lib.files.count - 1)
+
+    // Moves to another drive: whole, undoable, and nothing left behind on failure.
+    if let other = ProcessInfo.processInfo.environment["STILL_TEST_OTHER"] {
+        let from = path("P.jpg")
+        let there = FileWork.send([from], to: other, copying: false)
+        precondition(there.failed.isEmpty && !exists("P.jpg") && (try! Data(contentsOf: URL(fileURLWithPath: other + "/P.jpg"))) == sample)
+        precondition(FileWork.restore(there.moves).0.failed.isEmpty && (try! Data(contentsOf: URL(fileURLWithPath: from))) == sample)
+        chflags(from, UInt32(UF_IMMUTABLE))
+        precondition(FileWork.send([from], to: other, copying: false).failed.count == 1 && exists("P.jpg"))
+        precondition(FileWork.send([from], to: other, copying: true).failed.isEmpty && fm.fileExists(atPath: other + "/P.jpg"))
+        chflags(from, 0)
+        unlink(other + "/P.jpg")
+        unlink(other + "/P.jpg.xmp")
+        chmod(dir.path, 0o555)
+        // exFAT ignores permissions, so there is nothing to test when the folder is the source there.
+        if access(dir.path, W_OK) != 0 {
+            precondition(FileWork.send([from], to: other, copying: false).failed.count == 1 && exists("P.jpg"))
+        }
+        chmod(dir.path, 0o755)
+        precondition(try! fm.contentsOfDirectory(atPath: other).allSatisfy { !$0.hasPrefix("P") && !$0.hasSuffix(".partial") })
+        print("Passed: moves between drives.")
+    }
+    lib.open(dir.appendingPathComponent("none"))
+    try! fm.removeItem(at: dir)
+}
+
+/// The fast JPEG path must match ImageIO, and hand anything unusual back to it.
+private func checkDecoding() {
+    func picture(_ w: Int, _ h: Int, _ space: CFString) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: space)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<h { for x in 0..<w {
+            let i = (y * w + x) * 4, d = Double(x), e = Double(y)
+            p[i] = UInt8(128 + 90 * sin(d / 61 + e / 90)); p[i + 1] = UInt8(128 + 90 * sin(d / 97 - e / 45)); p[i + 2] = UInt8(128 + 80 * cos(e / 70)) } }
+        return ctx.makeImage()!
+    }
+    func difference(_ a: CGImage, _ b: CGImage) -> Double {
+        func bytes(_ i: CGImage) -> [UInt8] {
+            var out = [UInt8](repeating: 0, count: i.width * i.height * 4)
+            CGContext(data: &out, width: i.width, height: i.height, bitsPerComponent: 8, bytesPerRow: i.width * 4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!.draw(i, in: CGRect(x: 0, y: 0, width: i.width, height: i.height))
+            return out
+        }
+        let x = bytes(a), y = bytes(b)
+        return zip(x, y).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(x.count)
+    }
+    let file = URL(fileURLWithPath: "build/decode.jpg")
+    for (w, h, space, progressive) in [(1600, 1200, CGColorSpace.sRGB, false), (1600, 1200, CGColorSpace.displayP3, false), (1601, 1203, CGColorSpace.sRGB, false), (1600, 1200, CGColorSpace.sRGB, true)] {
+        let out = CGImageDestinationCreateWithURL(file as CFURL, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(out, picture(w, h, space), [kCGImageDestinationLossyCompressionQuality: 0.9, kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: progressive]] as CFDictionary)
+        CGImageDestinationFinalize(out)
+        let data = try! Data(contentsOf: file)
+        let expected = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(data as CFData, nil)!, 0, nil)!
+        let plain = w % 16 == 0 && !progressive
+        precondition(JPEG.suits(data, w, h) == plain, "\(w) \(progressive)")
+        let photo = Photo.full(file.path)!
+        let error = difference(CGImage.read(photo.levels[0] as! IOSurface, space), expected)
+        precondition(error < (space == CGColorSpace.sRGB ? 0.05 : 1) && !photo.damaged, "\(w) \(space) off by \(error)")
+        if plain {
+            precondition(JPEG.decode(data, w, h) != nil, "decoder unavailable")
+            try! data.prefix(data.count / 2).write(to: file)
+            let cut = Photo.full(file.path); precondition(cut?.damaged ?? true, "truncated file not noticed")
+        }
     }
 }

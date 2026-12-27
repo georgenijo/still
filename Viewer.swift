@@ -104,7 +104,7 @@ struct Stage: View {
                     arrow(-1)
                     Spacer()
                     arrow(1)
-                }.padding(.horizontal, 16).opacity(over ? 1 : 0.36)
+                }.padding(.horizontal, 16).opacity(over ? 1 : 0.8)
             }
             if lib.zoom > 1 {
                 VStack { Spacer()
@@ -121,7 +121,7 @@ struct Stage: View {
                 .font(.system(size: 17,weight:.medium)).frame(width: 40,height: 40)
                 .background(.black.opacity(0.48), in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.12)))
-        }.buttonStyle(.plain).help(step == 1 ? "Next (→)" : "Previous (←)")
+        }.buttonStyle(.plain).help(step == 1 ? "Next (→)" : "Previous (←)").accessibilityLabel(step == 1 ? "Next photo" : "Previous photo")
     }
 }
 
@@ -142,6 +142,7 @@ struct Details: View {
             VStack(alignment: .leading, spacing: 20) {
                 field("File",lib.current?.name)
                 field("Dimensions",lib.photo?.pixels)
+                if lib.photo?.damaged == true { field("Problem", "This file is damaged or incomplete, so part of it may be missing.") }
                 field("Size",lib.current.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) })
                 field("Taken",lib.photo?.taken)
                 field("Modified",lib.current.map { Date(timeIntervalSinceReferenceDate: $0.date).formatted(date: .abbreviated, time: .shortened) })

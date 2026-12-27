@@ -100,7 +100,7 @@ final class Cell: NSCollectionViewItem {
         }
         view = holder
     }
-    override var isSelected: Bool { didSet { ring.isHidden = !isSelected } }
+    override var isSelected: Bool { didSet { ring.isHidden = !isSelected; view.setAccessibilitySelected(isSelected) } }
 
     func show(_ item: Item, _ loader: Loader) {
         loader.cancel(ticket)

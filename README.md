@@ -6,15 +6,19 @@ A minimal photo viewer for macOS. Pick a drive or folder and browse its photos i
 
 ## Speed
 
-- Photos show a preview right away, then full resolution. The ones around the current photo are loaded ahead.
+- Photos show a preview right away, then full resolution. Those over 160 megapixels are shown at reduced size. The ones around the current photo are loaded ahead.
 - Slow drives show photos while the rest of the folder is still being read.
-- Thumbnails are kept in `~/Library/Caches/local.still.viewer` (about 1 GB at most), so folders open faster the next time.
+- Thumbnails are kept in `~/Library/Caches/local.still.viewer` (trimmed to about 1 GB whenever you open a folder), so folders open faster the next time.
 
 ## Files
 
 Rename, move, copy or trash photos from the File menu or by right-clicking. In the grid, select several with Shift, ⌘ or by dragging around them, and drag them out to copy them to Finder or another app.
 
-Delete always means the Trash, never permanent deletion. If a drive has no Trash, Still reports it and leaves the file alone. Trash, rename and move can be undone with ⌘Z until you quit, and nothing is ever overwritten.
+Delete always means the Trash, never permanent deletion. If a photo can't go to the Trash, Still says so and leaves it alone. Trash, rename and move can be undone with ⌘Z until you quit, as long as the file is still where Still put it.
+
+If a name is taken, moves and copies pick a free one, and renames stop. Moving to another drive writes a complete copy there before removing the original.
+
+Edit files (`.xmp`, `.aae`) and Live Photo videos go along with their photo. Renaming one half of a RAW and JPEG pair renames both, but moving or trashing affects only the photos you select.
 
 ## Build
 
@@ -55,7 +59,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 zsh test.sh
 ```
 
-This briefly opens a window and works only on generated sample images. Set `STILL_TEST_DIR` to run the same checks on another drive.
+This works only on generated sample images and stays in the background. Set `STILL_TEST_WINDOW=1` to include real clicks and shortcuts, which need a window on screen. `STILL_TEST_DIR` runs the checks on another drive, and `STILL_TEST_OTHER` adds moves to a second one.
 
 ## License
 
