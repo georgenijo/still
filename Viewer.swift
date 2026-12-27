@@ -3,7 +3,7 @@ import AppKit
 
 private let charcoal = Color(white: 0.105)
 private let canvas = Color(white: 0.065)
-private let honey = Color(red: 1, green: 0.8, blue: 0.48)
+let honey = Color(red: 1, green: 0.8, blue: 0.48)
 
 struct Tool: View {
     let symbol: String
@@ -30,11 +30,11 @@ struct Header: View {
         ZStack {
             if let file = lib.current {
                 VStack(spacing: 2) {
-                    Text(lib.grid ? lib.name : file.lastPathComponent).font(.system(size: 13, weight: .semibold))
+                    Text(lib.grid ? lib.name : file.name).font(.system(size: 13, weight: .semibold))
                         .lineLimit(1).truncationMode(.middle)
-                    Text(lib.grid ? "\(lib.files.count) photo\(lib.files.count == 1 ? "" : "s")" : "\(lib.index+1) of \(lib.files.count)")
+                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : "\(lib.index+1) of \(lib.files.count)")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                }.padding(.horizontal, 252)
+                }.padding(.horizontal, 262)
             } else { Text("Still").fontWeight(.semibold) }
             HStack(spacing: 4) {
                 Menu {
@@ -42,15 +42,18 @@ struct Header: View {
                     if let folder = lib.root {
                         Button("Rescan folder") { lib.open(folder) }
                     }
+                    Picker("Sort by", selection: Binding(get: { lib.order }, set: { lib.sort(by: $0) })) {
+                        ForEach(Order.allCases, id: \.self) { Text($0.rawValue) }
+                    }
                     Divider()
                     ForEach(lib.volumes, id: \.self) { drive in
                         Button { lib.open(drive) } label: {
-                            Label(drive.lastPathComponent, systemImage: drive == lib.root ? "checkmark" : "externaldrive")
+                            Label(drive.lastPathComponent, systemImage: drive.path == lib.root?.path ? "checkmark" : "externaldrive")
                         }
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: lib.volumes.contains(where: { $0 == lib.root }) ? "externaldrive.fill" : "folder.fill")
+                        Image(systemName: lib.volumes.contains(where: { $0.path == lib.root?.path }) ? "externaldrive.fill" : "folder.fill")
                             .foregroundStyle(honey).font(.system(size: 15))
                         Text(lib.name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
                         Image(systemName:"chevron.down").font(.system(size:10, weight:.semibold)).foregroundStyle(.secondary)
@@ -74,6 +77,7 @@ struct Header: View {
                         Tool(symbol: "info.circle", hint: "Photo details (I)", selected: lib.info) { lib.info.toggle() }
                         Divider().frame(height: 16).padding(.horizontal, 6)
                     }
+                    Tool(symbol: "trash", hint: "Move to Trash (Delete)") { lib.trash() }
                     Tool(symbol: lib.grid ? "rectangle" : "square.grid.2x2", hint: lib.grid ? "Single photo (Space)" : "Grid (Space)") { lib.toggleGrid() }
                 }
                 Tool(symbol: "arrow.up.left.and.arrow.down.right", hint: "Full screen (F)") { NSApp.keyWindow?.toggleFullScreen(nil) }
@@ -82,138 +86,19 @@ struct Header: View {
     }
 }
 
-struct Thumbnail: View {
-    let file: URL
-    let images: Images
-    let active: Bool
-    @State private var picture: CGImage?
-    @State private var failed = false
-    @State private var over = false
-    var body: some View {
-        GeometryReader { box in
-            ZStack {
-                Color.white.opacity(0.05)
-                if let picture {
-                    Image(decorative: picture, scale: 1).resizable().scaledToFill()
-                } else if failed { Image(systemName: "photo.badge.exclamationmark") }
-            }
-            .frame(width: box.size.width, height: box.size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .opacity(active || over ? 1 : 0.82)
-            .overlay { RoundedRectangle(cornerRadius: 7).inset(by: -2.5).stroke(active ? honey : over ? .white.opacity(0.55) : .clear, lineWidth: 2) }
-        }
-        .onHover { over = $0 }
-        .help(file.lastPathComponent).accessibilityLabel(file.lastPathComponent)
-        .task(id: file) {
-            let result = await images.load(file)
-            guard !Task.isCancelled else { return }
-            picture = result?.image
-            failed = result == nil
-        }
-    }
-}
-
-struct Filmstrip: View {
-    @ObservedObject var lib: Library
-    var body: some View {
-        GeometryReader { geo in
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(lib.files.indices, id: \.self) { i in
-                            Button { lib.select(i) } label: {
-                                Thumbnail(file: lib.files[i], images: lib.small, active: i == lib.index).frame(width: 76,height: 55)
-                            }.buttonStyle(.plain).id(i)
-                        }
-                    }.padding(.horizontal, 18).frame(minWidth: geo.size.width, minHeight: geo.size.height)
-                }
-                .onAppear { proxy.scrollTo(lib.index, anchor: .center) }
-                .onChange(of: lib.index) { _, position in
-                    withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo(position, anchor: .center) }
-                }
-            }
-        }.frame(height: 87).background(charcoal)
-    }
-}
-
-struct SheetView: View {
-    @ObservedObject var lib: Library
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: lib.cellWidth), spacing: 13)], spacing: 13) {
-                    ForEach(lib.files.indices, id: \.self) { i in
-                        Button { lib.select(i); lib.grid = false } label: {
-                            Thumbnail(file: lib.files[i], images: lib.small, active: i == lib.index)
-                                .aspectRatio(4/3, contentMode: .fit)
-                        }.buttonStyle(.plain).id(i)
-                    }
-                }.padding(20)
-            }
-            .onAppear { proxy.scrollTo(lib.index, anchor: .center) }
-            .onChange(of: lib.index) { _, i in proxy.scrollTo(i) }
-        }
-    }
-}
-
-struct ZoomView: View {
-    @ObservedObject var lib: Library
-    let image: CGImage
-    @GestureState private var dragging = CGSize.zero
-    @GestureState private var pinch: CGFloat = 1
-    func clamp(_ move: CGSize, _ size: CGSize, _ scale: CGFloat) -> CGSize {
-        let factor = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height)) * scale
-        let x = max(0, (CGFloat(image.width) * factor - size.width)/2)
-        let y = max(0, (CGFloat(image.height) * factor - size.height)/2)
-        return CGSize(width: max(-x, min(x, move.width)), height: max(-y, min(y, move.height)))
-    }
-    var body: some View {
-        GeometryReader { geo in
-            let scale = min(8, max(1, lib.zoom * pinch))
-            let pos = CGSize(width: lib.offset.width + dragging.width, height: lib.offset.height + dragging.height)
-            Image(decorative: image, scale: 1).resizable().scaledToFit()
-                .frame(width: geo.size.width, height: geo.size.height)
-                .scaleEffect(scale)
-                .offset(clamp(pos,geo.size,scale))
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) { point in
-                    if lib.zoom > 1 { lib.setZoom(1) }
-                    else {
-                        lib.setZoom(2)
-                        lib.offset = clamp(CGSize(width: geo.size.width - point.x*2, height: geo.size.height - point.y*2), geo.size, 2)
-                    }
-                }
-                .gesture(DragGesture().updating($dragging) { value, state, _ in state = value.translation }
-                    .onEnded { value in
-                        if lib.zoom == 1 && abs(value.translation.width) > 65 { lib.step(value.translation.width < 0 ? 1 : -1) }
-                        else {
-                            let moved = CGSize(width: lib.offset.width + value.translation.width, height: lib.offset.height + value.translation.height)
-                            lib.offset = clamp(moved, geo.size, lib.zoom)
-                        }
-                    })
-                .simultaneousGesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
-                    .onEnded { value in
-                        lib.zoom = max(1, min(8, lib.zoom * value.magnification))
-                        lib.offset = clamp(lib.offset, geo.size, lib.zoom)
-                    })
-        }.clipped()
-    }
-}
-
 struct Stage: View {
     @ObservedObject var lib: Library
     @State private var over = false
     var body: some View {
         ZStack {
-            if let photo = lib.photo {
-                ZoomView(lib: lib, image: photo.image).id(lib.current)
-            } else if lib.failed {
+            StagePicture(lib: lib)
+            if lib.failed {
                 VStack(spacing: 14) {
                     Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
                     Text("Couldn’t read this photo.").font(.headline)
-                    Button("Try again") { lib.select(lib.index) }
+                    Button("Try again") { lib.retry() }
                 }
-            } else { ProgressView().controlSize(.small) }
+            }
             if lib.files.count > 1 {
                 HStack {
                     arrow(-1)
@@ -255,14 +140,32 @@ struct Details: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                field("File",lib.current?.lastPathComponent)
+                field("File",lib.current?.name)
                 field("Dimensions",lib.photo?.pixels)
-                field("Size",lib.photo?.size)
-                field("Modified",lib.photo?.date)
-                field("Folder",lib.current?.deletingLastPathComponent().path)
+                field("Size",lib.current.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) })
+                field("Taken",lib.photo?.taken)
+                field("Modified",lib.current.map { Date(timeIntervalSinceReferenceDate: $0.date).formatted(date: .abbreviated, time: .shortened) })
+                field("Folder",lib.current?.folder)
                 Button("Show in Finder") { lib.reveal() }.controlSize(.regular)
             }.frame(maxWidth:.infinity,alignment:.leading).padding(22)
         }.frame(width: 224).background(charcoal)
+    }
+}
+
+struct ToastView: View {
+    @ObservedObject var lib: Library
+    var body: some View {
+        if let toast = lib.toast {
+            HStack(spacing: 14) {
+                if toast.problem { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(honey) }
+                Text(toast.text).lineLimit(3)
+                if toast.undo {
+                    Button("Undo") { lib.undo() }.buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(honey).help("Undo (⌘Z)")
+                }
+            }.font(.system(size: 13)).padding(.horizontal, 16).padding(.vertical, 10)
+                .background(Color(white: 0.17), in: Capsule()).overlay(Capsule().stroke(.white.opacity(0.1)))
+                .frame(maxWidth: 520)
+        }
     }
 }
 
@@ -271,7 +174,7 @@ struct Viewer: View {
     var body: some View {
         VStack(spacing:0) {
             Header(lib:lib)
-            if lib.busy {
+            if lib.busy && lib.files.isEmpty {
                 Spacer()
                 ProgressView("Looking for photos…").controlSize(.small)
                 Spacer()
@@ -288,15 +191,16 @@ struct Viewer: View {
                     }.controlSize(.large)
                 }
                 Spacer()
-            } else if lib.grid { SheetView(lib:lib) }
+            } else if lib.grid { Thumbs(lib: lib, strip: false) }
             else {
                 HStack(spacing:0) {
                     Stage(lib:lib)
                     if lib.info { Details(lib:lib) }
                 }
-                Filmstrip(lib:lib)
+                Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(canvas)
+            .overlay(alignment: .bottom) { ToastView(lib: lib).padding(.bottom, lib.grid || lib.files.isEmpty ? 22 : 105) }
             .foregroundStyle(.white).preferredColorScheme(.dark).ignoresSafeArea()
     }
 }
