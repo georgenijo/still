@@ -180,6 +180,7 @@ func runTests(_ lib: Library) {
                 NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!
             }
+            precondition(NSApp.isActive && window.isKeyWindow, "Another app came to the front during the test. Try again.")
             NSApp.postEvent(event(.leftMouseDown), atStart: false)
             NSApp.postEvent(event(.leftMouseUp), atStart: false)
             try? await Task.sleep(for: .milliseconds(150))
@@ -188,6 +189,14 @@ func runTests(_ lib: Library) {
             NSApp.mainMenu!.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!)
         }
+        // macOS ignores the first click on a window that isn't in front.
+        for _ in 0..<20 where !(NSApp.isActive && window.isKeyWindow) {
+            NSRunningApplication.current.activate(options: .activateAllWindows)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        precondition(NSApp.isActive && window.isKeyWindow, "The test window couldn't come to the front. Leave the Mac alone for a few seconds and try again.")
         window.setContentSize(NSSize(width: 1100, height: 700))
         lib.select(0)
         lib.toggleGrid()
@@ -217,7 +226,7 @@ func runTests(_ lib: Library) {
         precondition(lib.zoom == 2)
         let strip = find(ThumbCollection.self, window.contentView!)!
         await click(strip, CGPoint(x: (strip.collectionViewLayout as! UniformLayout).frame(6).midX, y: 43))
-        precondition(lib.index == 6 && lib.zoom == 1)
+        precondition(lib.index == 6 && lib.zoom == 1, "index \(lib.index), zoom \(lib.zoom), in front \(NSApp.isActive && window.isKeyWindow)")
 
         }
 
