@@ -10,6 +10,8 @@ final class StageView: NSView {
     var focus: (() -> Void)?
     var contextMenu: (() -> NSMenu?)?
     let picture = CALayer()
+    /// The finished photo's outline. Hides the corners of a tilted photo.
+    let holder = CALayer()
     private var photo: Photo?
     private var id: String?
     private var zoom: CGFloat = 1
@@ -34,7 +36,9 @@ final class StageView: NSView {
         layer!.masksToBounds = true
         picture.actions = ["contents": NSNull(), "contentsRect": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull()]
         picture.contentsGravity = .resize
-        layer!.addSublayer(picture)
+        holder.actions = picture.actions
+        holder.addSublayer(picture)
+        layer!.addSublayer(holder)
     }
     required init?(coder: NSCoder) { nil }
 
@@ -126,10 +130,16 @@ final class StageView: NSView {
         offset = CGPoint(x: max(-x, min(x, offset.x)), y: max(-y, min(y, offset.y)))
         let level = developed(frameShown ?? photo.level(scale * (window?.backingScaleFactor ?? 2)) as AnyObject)
         if level !== picture.contents as AnyObject? { picture.contents = level }
-        picture.bounds = CGRect(x: 0, y: 0, width: CGFloat(photo.width) * part.width * scale, height: CGFloat(photo.height) * part.height * scale)
-        picture.contentsRect = part
-        picture.setAffineTransform(StageView.turn(edits.orientation(photo.orientation)))
-        picture.position = CGPoint(x: bounds.midX + offset.x, y: bounds.midY + offset.y)
+        let w = size.width * scale, h = size.height * scale, tilted = edits.tilt != 0
+        holder.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        holder.position = CGPoint(x: bounds.midX + offset.x, y: bounds.midY + offset.y)
+        holder.masksToBounds = tilted
+        // A tilted crop can't be cut from the stored pixels as a rectangle, so the whole photo is drawn and the holder trims it.
+        let cut = tilted ? Edits.whole : part, crop = edits.crop
+        picture.bounds = CGRect(x: 0, y: 0, width: CGFloat(photo.width) * cut.width * scale, height: CGFloat(photo.height) * cut.height * scale)
+        picture.contentsRect = cut
+        picture.setAffineTransform(edits.turning(photo.orientation))
+        picture.position = tilted ? CGPoint(x: w / 2 - (crop.midX - 0.5) * w / crop.width, y: h / 2 + (crop.midY - 0.5) * h / crop.height) : CGPoint(x: w / 2, y: h / 2)
     }
     /// Shows the new zoom and offset here, and in any photos compared with this one.
     private func moved() {
@@ -212,8 +222,8 @@ struct StagePicture: NSViewRepresentable {
     func updateNSView(_ view: StageView, context: Context) {
         view.setAccessibilityLabel(item?.name)
         var edits = item.map(lib.edit) ?? .none
-        if lib.draft != nil { edits = edits.uncropped }
-        if lib.peeking { edits = Edits(turns: edits.turns, crop: edits.crop) }
+        if lib.draft != nil { edits = edits.uncropped; edits.tilt = lib.draftTilt }
+        if lib.peeking { edits = Edits(turns: edits.turns, crop: edits.crop, tilt: edits.tilt) }
         view.show(photo, id: item?.id, zoom: lib.zoom, edits: edits, inset: inset, file: item?.path)
     }
 }
