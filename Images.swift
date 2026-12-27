@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import CryptoKit
 import ImageIO
 import IOSurface
@@ -144,7 +145,7 @@ struct Photo: @unchecked Sendable {
         let h = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
         let raw = props?[kCGImagePropertyOrientation] as? Int ?? 1
         var orientation = (1...8).contains(raw) ? raw : 1
-        let broken = (whole.map { $0.starts(with: [0xFF, 0xD8]) && !JPEG.isComplete($0) }) ?? false
+        let broken = whole.map { $0.starts(with: [0xFF, 0xD8]) ? !JPEG.isComplete($0) : ext.hasPrefix("hei") && !HEIF.isComplete($0) } ?? false
         let image: CGImage?
         var made: Photo?
         if max(w, h) > 16384 || w * h > 160_000_000 {
@@ -155,6 +156,8 @@ struct Photo: @unchecked Sendable {
             image = CGImageSourceCreateImageAtIndex(src, 0, options)
             if !broken, let whole, let space = image?.colorSpace, space.model == .rgb, JPEG.suits(whole, w, h), let surface = JPEG.decode(whole, w, h) {
                 made = Photo(ready: surface, space)
+            } else if !broken, let whole, let image, ext != "png", CGImageSourceGetPrimaryImageIndex(src) == 0, let surface = Direct.decode(whole, image) {
+                made = Photo(ready: surface, image.colorSpace!)
             }
         }
         guard let image, var photo = made ?? Photo(surfaces: image) else { return nil }
@@ -194,6 +197,51 @@ struct Photo: @unchecked Sendable {
             kCGImageSourceThumbnailMaxPixelSize: 640
         ] as CFDictionary), max(image.width, image.height) >= 120 else { return nil }
         return Photo(thumbnail: image)
+    }
+}
+
+/// Core Image can decode HEIC and JPEG straight into a surface, about five times faster than drawing the image into one.
+enum Direct {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    /// Nil when the picture needs the ordinary route.
+    static func decode(_ data: Data, _ image: CGImage) -> IOSurface? {
+        guard let space = image.colorSpace, space.model == .rgb, !CGColorSpaceUsesExtendedRange(space), !CGColorSpaceUsesITUR_2100TF(space),
+              [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
+              let picture = CIImage(data: data, options: [.colorSpace: space]),
+              picture.extent == CGRect(x: 0, y: 0, width: image.width, height: image.height),
+              let surface = Photo.surface(image.width, image.height, space) else { return nil }
+        let target = CIRenderDestination(ioSurface: surface)
+        target.colorSpace = space
+        guard (try? context.startTask(toRender: picture, from: picture.extent, to: target, at: .zero).waitUntilCompleted()) != nil else { return nil }
+        // A surface starts out clear, so clear pixels mean part of the picture was never drawn.
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        for y in stride(from: 0, to: surface.height, by: 32) {
+            for x in stride(from: 0, to: surface.width, by: 32) where surface.baseAddress.load(fromByteOffset: y * surface.bytesPerRow + x * 4 + 3, as: UInt8.self) != 255 { return nil }
+        }
+        return surface
+    }
+}
+
+enum HEIF {
+    /// Whether every part of the file is as long as it says it is. The system decoders don't mention missing data.
+    static func isComplete(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            var at = 0
+            while at < bytes.count {
+                guard at + 8 <= bytes.count else { return false }
+                var length = Int(UInt32(bigEndian: bytes.loadUnaligned(fromByteOffset: at, as: UInt32.self)))
+                if length == 0 { return true }
+                if length == 1 {
+                    guard at + 16 <= bytes.count else { return false }
+                    length = Int(clamping: UInt64(bigEndian: bytes.loadUnaligned(fromByteOffset: at + 8, as: UInt64.self)))
+                }
+                guard length >= 8, length <= bytes.count - at else { return false }
+                at += length
+            }
+            return true
+        }
     }
 }
 

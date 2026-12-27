@@ -53,6 +53,7 @@ func runTests(_ lib: Library) {
         checkSorting()
         checkOrientation()
         checkDecoding()
+        checkDirect()
         await settle()
         precondition(lib.files.count == 26 && lib.photo != nil && lib.files[1].name == "Frame 2.jpg")
         _ = app.handle(123,"")
@@ -615,9 +616,9 @@ private func canvas(_ w: Int, _ h: Int, _ draw: (CGContext) -> Void) -> CGImage 
     return ctx.makeImage()!
 }
 /// Colors at points given as shares from the top left.
-private func sample(_ image: CGImage, _ points: [CGPoint]) -> [[Int]] {
+private func sample(_ image: CGImage, _ points: [CGPoint], _ space: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!) -> [[Int]] {
     let w = image.width, h = image.height
-    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
     let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
     return points.map { point in
@@ -862,6 +863,45 @@ private func checkEditing(_ app: StillApp, _ lib: Library, _ folder: URL, _ fini
     await settle()
 }
 
+/// The fast route must show the same picture as ImageIO, for each format, orientation and color profile.
+@MainActor
+private func checkDirect() {
+    let w = 1030, h = 770
+    let points = (0..<48).map { CGPoint(x: (CGFloat($0 % 8) + 0.5) / 8, y: (CGFloat($0 / 8) + 0.5) / 6) }
+    for name in [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.adobeRGB1998] {
+        let space = CGColorSpace(name: name)!
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        for i in 0..<48 {
+            ctx.setFillColor(CGColor(colorSpace: space, components: [CGFloat(i % 8) / 7, CGFloat(i / 8) / 5, CGFloat(i * 5 % 8) / 7, 1])!)
+            ctx.fill(CGRect(x: CGFloat(i % 8) * CGFloat(w) / 8, y: CGFloat(i / 8) * CGFloat(h) / 6, width: CGFloat(w) / 8 + 1, height: CGFloat(h) / 6 + 1))
+        }
+        for (ending, type) in [("jpg", "public.jpeg"), ("heic", "public.heic")] {
+            for turn in name == CGColorSpace.sRGB ? Array(1...8) : [1] {
+                let path = "build/direct.\(ending)"
+                let out = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, type as CFString, 1, nil)!
+                CGImageDestinationAddImage(out, ctx.makeImage()!, [kCGImagePropertyOrientation: turn, kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+                CGImageDestinationFinalize(out)
+                let data = try! Data(contentsOf: URL(fileURLWithPath: path)), src = CGImageSourceCreateWithData(data as CFData, nil)!
+                let plain = CGImageSourceCreateImageAtIndex(src, 0, nil)!
+                precondition(!JPEG.suits(data, w, h) && Direct.decode(data, plain) != nil, "\(name) \(ending) \(turn) not decoded directly")
+                let photo = Photo.full(path)!, surface = photo.levels[0] as! IOSurface
+                precondition(photo.orientation == turn && !photo.damaged && photo.width == plain.width && photo.height == plain.height)
+                let got = Darkroom.shared!.finish(surface, .none, Darkroom.geometry(photo.width, photo.height, 1, .none))!
+                precondition(got.colorSpace == plain.colorSpace || got.colorSpace?.copyICCData() == plain.colorSpace?.copyICCData(), "\(name) \(ending) profile")
+                let apart = zip(sample(got, points, plain.colorSpace!), sample(plain, points, plain.colorSpace!)).flatMap { zip($0, $1).map { abs($0 - $1) } }.max()!
+                precondition(apart <= 3, "\(name) \(ending) \(turn) differs by \(apart)")
+                // Cut short anywhere, it is still shown if possible, and called damaged.
+                for part in [0.5, 0.98] where turn == 1 {
+                    let cut = "build/cut.\(ending)"
+                    try! data.prefix(Int(Double(data.count) * part)).write(to: URL(fileURLWithPath: cut))
+                    precondition(Photo.full(cut)?.damaged ?? true, "\(ending) cut to \(part) not noticed")
+                }
+            }
+        }
+    }
+    precondition(!HEIF.isComplete(Data([0, 0, 0])) && !HEIF.isComplete(Data([0, 0, 0, 1, 0, 0, 0, 0])) && !HEIF.isComplete(Data([0, 0, 0, 4, 1, 1, 1, 1])))
+}
+
 private func checkSorting() {
     let want = ["a/1.jpg", "a 1.jpg", "IMG_2.jpg", "img_010.jpg", "IMG_100.jpg", "Zoë.jpg"]
     precondition(want.reversed().sorted { Item.sortKey($0[...]) < Item.sortKey($1[...]) } == want)
@@ -1104,7 +1144,8 @@ private func checkDecoding() {
         precondition(JPEG.suits(data, w, h) == plain, "\(w) \(progressive)")
         let photo = Photo.full(file.path)!
         let error = difference(CGImage.read(photo.levels[0] as! IOSurface, space), expected)
-        precondition(error < (space == CGColorSpace.sRGB ? 0.05 : 1) && !photo.damaged, "\(w) \(space) off by \(error)")
+        // Core Image blends color edges slightly differently from ImageIO.
+        precondition(error < (space == CGColorSpace.sRGB && plain ? 0.05 : 1) && !photo.damaged, "\(w) \(space) off by \(error)")
         if plain {
             precondition(JPEG.decode(data, w, h) != nil, "decoder unavailable")
             try! data.prefix(data.count / 2).write(to: file)
