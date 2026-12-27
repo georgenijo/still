@@ -2,15 +2,23 @@ import SwiftUI
 import AppKit
 
 @main @MainActor
-final class StillApp: NSObject, NSApplicationDelegate {
+final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let lib = Library()
     var window: NSWindow!
     var monitor: Any?
+    #if TESTING
+    /// Tests stay out of the way unless asked to run the parts that need a visible window.
+    static let showsTests = ProcessInfo.processInfo.environment["STILL_TEST_WINDOW"] != nil
+    #endif
     static func main() {
         let app = NSApplication.shared
         let delegate = StillApp()
         app.delegate = delegate
+        #if TESTING
+        app.setActivationPolicy(StillApp.showsTests ? .regular : .prohibited)
+        #else
         app.setActivationPolicy(.regular)
+        #endif
         withExtendedLifetime(delegate) { app.run() }
     }
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -37,19 +45,37 @@ final class StillApp: NSObject, NSApplicationDelegate {
         window.setFrameAutosaveName("StillWindow")
         #endif
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.window.isKeyWindow, NSApp.modalWindow == nil,
-                  event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return event }
-            return self.handle(event.keyCode,event.charactersIgnoringModifiers?.lowercased() ?? "") ? nil : event
+            guard let self, self.window.isKeyWindow, NSApp.modalWindow == nil else { return event }
+            return self.key(event) ? nil : event
         }
         let center = NSWorkspace.shared.notificationCenter
         for notice in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             center.addObserver(self, selector: #selector(drivesChanged), name: notice, object: nil)
         }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        #if TESTING
+        let shown = StillApp.showsTests
+        #else
+        let shown = true
+        #endif
+        if shown {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         lib.start()
     }
 
+    /// Lets a move or copy finish before quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard lib.pending != nil else { return .terminateNow }
+        Task {
+            while let work = lib.pending {
+                await work.value
+                if lib.pending == work { lib.pending = nil }
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     @objc func drivesChanged(_ note: Notification) {
@@ -58,17 +84,29 @@ final class StillApp: NSObject, NSApplicationDelegate {
               folder.path == url.path || folder.path.hasPrefix(url.path + "/") else { return }
         lib.open(folder)
     }
-    func handle(_ code: UInt16, _ text: String) -> Bool {
+    /// Returns whether the key was used up.
+    func key(_ event: NSEvent) -> Bool {
+        // Holding Delete, with or without ⌘, must not run through the folder.
+        if event.isARepeat && [51, 117].contains(event.keyCode) { return true }
+        guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
+        // Buttons and sliders reached with the keyboard need these themselves.
+        if [36, 49, 123, 124, 125, 126].contains(event.keyCode), let focus = window.firstResponder as? NSView,
+           !(focus is ThumbCollection || focus is StageView || focus is NSScrollView || focus === window.contentView) { return false }
+        return handle(event.keyCode, event.charactersIgnoringModifiers?.lowercased() ?? "", shift: event.modifierFlags.contains(.shift))
+    }
+    func handle(_ code: UInt16, _ text: String, shift: Bool = false) -> Bool {
+        if lib.files.isEmpty && [36, 49, 51, 117, 123, 124, 125, 126].contains(code) { return false }
         switch code {
-        case 123: lib.step(-1)
-        case 124: lib.step(1)
-        case 125,126:
-            let cols = max(1, Int((window.frame.width - 27) / (lib.cellWidth + 13)))
-            lib.step((code == 125 ? 1 : -1) * (lib.grid ? cols : 1))
+        case 123, 124, 125, 126:
+            let delta = code == 123 || code == 126 ? -1 : 1
+            if lib.grid { lib.move(delta * (code > 124 ? lib.columns : 1), extend: shift) } else { lib.step(delta) }
+        case 51, 117: lib.trash()
         case 49: lib.toggleGrid()
-        case 36: lib.grid = false
+        case 36:
+            guard lib.grid else { return false }
+            lib.openSelected()
         case 53:
-            if lib.grid { lib.grid = false }
+            if lib.grid { lib.openSelected() }
             else if lib.zoom > 1 { lib.setZoom(1) }
             else if lib.info { lib.info = false }
             else if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
@@ -107,9 +145,19 @@ final class StillApp: NSObject, NSApplicationDelegate {
         let file = submenu("File")
         command(file,"Open Folder…",#selector(choose),"o")
         command(file,"Rescan Folder",#selector(reload),"r")
-        command(file,"Show in Finder",#selector(reveal),"j")
+        command(file,"Show in Finder",#selector(reveal(_:)),"j")
         file.addItem(.separator())
         file.addItem(withTitle:"Close", action:#selector(NSWindow.performClose(_:)), keyEquivalent:"w")
+        file.addItem(.separator())
+        for item in actions() { file.addItem(item) }
+        let edit = submenu("Edit")
+        command(edit,"Undo",#selector(undoLast),"z")
+        edit.addItem(.separator())
+        // No target, so text fields get these first.
+        edit.addItem(withTitle:"Cut",action:#selector(NSText.cut(_:)),keyEquivalent:"x")
+        edit.addItem(withTitle:"Copy",action:#selector(NSText.copy(_:)),keyEquivalent:"c")
+        edit.addItem(withTitle:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
+        edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         let view = submenu("View")
         command(view,"Toggle Grid",#selector(toggle),"g")
         command(view,"Photo Details",#selector(details),"i")
@@ -123,10 +171,52 @@ final class StillApp: NSObject, NSApplicationDelegate {
         NSApp.windowsMenu = win
         NSApp.mainMenu = main
     }
+    private func actions() -> [NSMenuItem] {
+        [("Rename…", #selector(rename(_:)), "e"), ("Move to…", #selector(moveTo(_:)), "m"),
+         ("Copy to…", #selector(copyTo(_:)), "c"), ("Move to Trash", #selector(trash(_:)), "\u{8}")].map { title, action, key in
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            if key == "m" || key == "c" { item.keyEquivalentModifierMask = [.command, .shift] }
+            item.target = self
+            return item
+        }
+    }
+    func photoMenu() -> NSMenu {
+        let menu = NSMenu()
+        let show = menu.addItem(withTitle: "Show in Finder", action: #selector(reveal(_:)), keyEquivalent: "")
+        show.target = self
+        menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        for item in actions() { menu.addItem(item) }
+        // What was clicked, even if the list changes while the menu is open.
+        let items = lib.targets
+        for item in menu.items { item.representedObject = items }
+        return menu
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(undoLast) {
+            item.title = lib.undos.last.map { "Undo \($0.verb)" } ?? "Undo"
+            return NSApp.modalWindow == nil && !lib.undos.isEmpty
+        }
+        if NSApp.modalWindow != nil { return false }
+        switch item.action {
+        case #selector(rename(_:)): return lib.targets.count == 1
+        case #selector(moveTo(_:)), #selector(copyTo(_:)), #selector(trash(_:)), #selector(reveal(_:)), #selector(copy(_:)): return !lib.targets.isEmpty
+        case #selector(selectAll(_:)): return lib.grid
+        default: return true
+        }
+    }
+    private func items(_ sender: Any?) -> [Item]? { (sender as? NSMenuItem)?.representedObject as? [Item] }
+    @objc func rename(_ sender: Any?) { lib.askRename(items(sender)) }
+    @objc func moveTo(_ sender: Any?) { lib.askSend(items(sender), copy: false) }
+    @objc func copyTo(_ sender: Any?) { lib.askSend(items(sender), copy: true) }
+    @objc func trash(_ sender: Any?) { lib.trash(items(sender)) }
+    @objc func undoLast() { lib.undo() }
+    @objc func copy(_ sender: Any?) { lib.copyFiles(items(sender)) }
+    @objc func selectAll(_ sender: Any?) { lib.selectAll() }
     @objc func choose() { lib.choose() }
     @objc func reload() { if let folder = lib.root { lib.open(folder) } }
-    @objc func reveal() { lib.reveal() }
-    @objc func details() { lib.grid = false; lib.info.toggle() }
+    @objc func reveal(_ sender: Any?) { lib.reveal(items(sender)) }
+    @objc func details() { if lib.grid { lib.openSelected() }; lib.info.toggle() }
     @objc func toggle() { lib.toggleGrid() }
     @objc func full() { window.toggleFullScreen(nil) }
     @objc func zoomIn() { lib.setZoom(lib.zoom * 1.4) }
