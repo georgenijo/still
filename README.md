@@ -37,3 +37,7 @@ zsh test.sh
 ```
 
 This briefly opens a window and runs against generated sample images. If a drive named `Untitled` is connected, it also checks that its photos decode, without changing them.
+
+## License
+
+[MIT](LICENSE)
