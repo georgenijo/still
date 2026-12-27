@@ -3,6 +3,7 @@ import AppKit
 
 private let charcoal = Color(white: 0.105)
 private let canvas = Color(white: 0.065)
+let ruby = Color(red: 0.93, green: 0.33, blue: 0.31)
 let honey = Color(red: 1, green: 0.8, blue: 0.48)
 
 struct Tool: View {
@@ -44,6 +45,9 @@ struct Header: View {
                     }
                     Picker("Sort by", selection: Binding(get: { lib.order }, set: { lib.sort(by: $0) })) {
                         ForEach(Order.allCases, id: \.self) { Text($0.rawValue) }
+                    }
+                    Picker("Show", selection: Binding(get: { lib.filter }, set: { lib.show($0) })) {
+                        ForEach(Filter.allCases, id: \.self) { Text("\($0.rawValue) (\(lib.count($0).formatted()))") }
                     }
                     Divider()
                     ForEach(lib.volumes, id: \.self) { drive in
@@ -106,6 +110,16 @@ struct Stage: View {
                     arrow(1)
                 }.padding(.horizontal, 16).opacity(over ? 1 : 0.8)
             }
+            let mark = lib.current.flatMap { lib.marks[$0] }
+            if lib.current != nil && (over || mark != nil) {
+                VStack { Spacer()
+                    HStack(spacing: 8) {
+                        if over || mark == .pick { flag("checkmark", "Pick", "P", mark == .pick, honey, .black) { lib.mark(.pick) } }
+                        if over || mark == .reject { flag("xmark", "Reject", "X", mark == .reject, ruby, .white) { lib.mark(.reject) } }
+                        Spacer()
+                    }.padding(16)
+                }
+            }
             if lib.zoom > 1 {
                 VStack { Spacer()
                     Button("\(Int(lib.zoom * 100))%   ·   Fit") { lib.setZoom(1) }
@@ -114,6 +128,13 @@ struct Stage: View {
                 }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle()).onHover { over = $0 }
+    }
+    func flag(_ symbol: String, _ name: String, _ key: String, _ on: Bool, _ color: Color, _ ink: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(name, systemImage: symbol).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(on ? ink : .white).padding(.horizontal, 12).padding(.vertical, 7)
+                .background(on ? color : .black.opacity(0.6), in: Capsule()).contentShape(Capsule())
+        }.buttonStyle(.plain).help(on ? "Remove mark (\(key))" : "\(name) (\(key))").accessibilityLabel(on ? "\(name), marked" : name)
     }
     func arrow(_ step: Int) -> some View {
         Button { lib.step(step) } label: {
@@ -170,14 +191,38 @@ struct ToastView: View {
     }
 }
 
+/// Appears while only some photos are shown, so hidden ones are never a mystery.
+struct FilterBar: View {
+    @ObservedObject var lib: Library
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("Showing \(lib.filter.rawValue.lowercased()): \(lib.files.count.formatted()) of \(photoCount(lib.all.count))").monospacedDigit().foregroundStyle(.secondary)
+            Spacer()
+            if lib.filter == .rejects && lib.rejects > 0 {
+                Button("Move all to Trash…") { lib.trashRejects() }.disabled(lib.busy)
+            }
+            Button("Show all") { lib.show(.all) }
+        }.font(.system(size: 12)).controlSize(.small).padding(.horizontal, 18).frame(height: 34).background(charcoal)
+    }
+}
+
 struct Viewer: View {
     @ObservedObject var lib: Library
     var body: some View {
         VStack(spacing:0) {
             Header(lib:lib)
-            if lib.busy && lib.files.isEmpty {
+            if lib.filter != .all && !lib.all.isEmpty { FilterBar(lib: lib) }
+            if lib.busy && lib.all.isEmpty {
                 Spacer()
                 ProgressView("Looking for photos…").controlSize(.small)
+                Spacer()
+            } else if lib.files.isEmpty && !lib.all.isEmpty {
+                Spacer()
+                VStack(spacing: 16) {
+                    Text(lib.filter == .unmarked ? "Every photo is marked" : "No \(lib.filter.rawValue.lowercased()) yet").font(.system(size: 21, weight: .medium))
+                    Text(lib.filter == .unmarked ? "You’ve been through them all." : "Press P to pick a photo or X to reject it.").foregroundStyle(.secondary)
+                    Button("Show all") { lib.show(.all) }.controlSize(.large)
+                }
                 Spacer()
             } else if lib.files.isEmpty {
                 Spacer()
