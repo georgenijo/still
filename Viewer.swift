@@ -33,9 +33,9 @@ struct Header: View {
                 VStack(spacing: 2) {
                     Text(lib.grid ? lib.name : file.name).font(.system(size: 13, weight: .semibold))
                         .lineLimit(1).truncationMode(.middle)
-                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : "\(lib.index+1) of \(lib.files.count)")
+                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : lib.comparing ? "Comparing \(photoCount(lib.selected.count))" : "\(lib.index+1) of \(lib.files.count)")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                }.padding(.horizontal, 262)
+                }.padding(.horizontal, 290)
             } else { Text("Still").fontWeight(.semibold) }
             HStack(spacing: 4) {
                 Menu {
@@ -81,6 +81,9 @@ struct Header: View {
                         Tool(symbol: "info.circle", hint: "Photo details (I)", selected: lib.info) { lib.info.toggle() }
                         Divider().frame(height: 16).padding(.horizontal, 6)
                     }
+                    if lib.files.count > 1 {
+                        Tool(symbol: "rectangle.split.2x1", hint: lib.comparing ? "Stop comparing (C)" : lib.grid && lib.selected.count > 1 ? "Compare selected (C)" : "Compare with the next photo (C)", selected: lib.comparing) { lib.compare() }
+                    }
                     Tool(symbol: "trash", hint: "Move to Trash (Delete)") { lib.trash() }
                     Tool(symbol: lib.grid ? "rectangle" : "square.grid.2x2", hint: lib.grid ? "Single photo (Space)" : "Grid (Space)") { lib.toggleGrid() }
                 }
@@ -90,12 +93,26 @@ struct Header: View {
     }
 }
 
+struct Flag: View {
+    let mark: Mark
+    let on: Bool
+    let action: () -> Void
+    var body: some View {
+        let pick = mark == .pick, name = pick ? "Pick" : "Reject", key = pick ? "P" : "X"
+        Button(action: action) {
+            Label(name, systemImage: pick ? "checkmark" : "xmark").font(.system(size: 12, weight: .semibold)).fixedSize()
+                .foregroundStyle(on && pick ? .black : .white).padding(.horizontal, 12).padding(.vertical, 7)
+                .background(on ? pick ? honey : ruby : .black.opacity(0.6), in: Capsule()).contentShape(Capsule())
+        }.buttonStyle(.plain).help(on ? "Remove mark (\(key))" : "\(name) (\(key))").accessibilityLabel(on ? "\(name), marked" : name)
+    }
+}
+
 struct Stage: View {
     @ObservedObject var lib: Library
     @State private var over = false
     var body: some View {
         ZStack {
-            StagePicture(lib: lib)
+            StagePicture(lib: lib, photo: lib.photo, item: lib.current)
             if lib.failed {
                 VStack(spacing: 14) {
                     Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
@@ -114,8 +131,8 @@ struct Stage: View {
             if lib.current != nil && (over || mark != nil) {
                 VStack { Spacer()
                     HStack(spacing: 8) {
-                        if over || mark == .pick { flag("checkmark", "Pick", "P", mark == .pick, honey, .black) { lib.mark(.pick) } }
-                        if over || mark == .reject { flag("xmark", "Reject", "X", mark == .reject, ruby, .white) { lib.mark(.reject) } }
+                        if over || mark == .pick { Flag(mark: .pick, on: mark == .pick) { lib.mark(.pick) } }
+                        if over || mark == .reject { Flag(mark: .reject, on: mark == .reject) { lib.mark(.reject) } }
                         Spacer()
                     }.padding(16)
                 }
@@ -128,13 +145,6 @@ struct Stage: View {
                 }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle()).onHover { over = $0 }
-    }
-    func flag(_ symbol: String, _ name: String, _ key: String, _ on: Bool, _ color: Color, _ ink: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(name, systemImage: symbol).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(on ? ink : .white).padding(.horizontal, 12).padding(.vertical, 7)
-                .background(on ? color : .black.opacity(0.6), in: Capsule()).contentShape(Capsule())
-        }.buttonStyle(.plain).help(on ? "Remove mark (\(key))" : "\(name) (\(key))").accessibilityLabel(on ? "\(name), marked" : name)
     }
     func arrow(_ step: Int) -> some View {
         Button { lib.step(step) } label: {
@@ -240,13 +250,13 @@ struct Viewer: View {
             } else if lib.grid { Thumbs(lib: lib, strip: false) }
             else {
                 HStack(spacing:0) {
-                    Stage(lib:lib)
+                    if lib.comparing { Compare(lib: lib) } else { Stage(lib:lib) }
                     if lib.info { Details(lib:lib) }
                 }
-                Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal)
+                if !lib.comparing { Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal) }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(canvas)
-            .overlay(alignment: .bottom) { ToastView(lib: lib).padding(.bottom, lib.grid || lib.files.isEmpty ? 22 : 105) }
+            .overlay(alignment: .bottom) { ToastView(lib: lib).padding(.bottom, lib.grid || lib.files.isEmpty ? 22 : lib.comparing ? 60 : 105) }
             .foregroundStyle(.white).preferredColorScheme(.dark).ignoresSafeArea()
     }
 }

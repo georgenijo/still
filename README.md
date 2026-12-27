@@ -18,6 +18,10 @@ Use the folder menu or ⌘1 to ⌘4 to show all photos, picks, rejects or unmark
 
 Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer/marks.json`, and nothing is written to your cards or drives. They follow photos you rename or move in Still, but not ones you change in Finder.
 
+## Compare
+
+Press C to see a photo beside the next one, or select up to four in the grid first. Zooming and panning move all of them together, so it's easy to see which is sharpest. Click a photo or use the arrow keys to choose the one that P, X and Delete act on. Return opens it alone, and Esc goes back.
+
 ## Files
 
 Rename, move, copy or trash photos from the File menu or by right-clicking. In the grid, select several with Shift, ⌘ or by dragging around them, and drag them out to copy them to Finder or another app.
@@ -51,6 +55,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | Double-click, pinch or Z | Zoom |
 | P, X | Pick or reject, then go to the next photo |
 | U | Clear the mark |
+| C | Compare side by side |
 | ⌘1 to ⌘4 | Show all, picks, rejects or unmarked |
 | Delete | Move to Trash |
 | ⌘Z | Undo |

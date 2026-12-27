@@ -174,6 +174,8 @@ func runTests(_ lib: Library) {
         precondition(names() == all && !lib.failed)
         await checkMarks(app, lib, folder, finish, settle, snapshot)
         precondition(names() == all && lib.filter == .all)
+        await checkCompare(app, lib, folder, finish, settle, snapshot)
+        precondition(names() == all && !lib.comparing)
 
         // Real clicks and menu shortcuts. These need the window on screen: STILL_TEST_WINDOW=1.
         if StillApp.showsTests {
@@ -232,27 +234,178 @@ func runTests(_ lib: Library) {
         precondition(lib.index == 6 && lib.zoom == 1, "index \(lib.index), zoom \(lib.zoom), in front \(NSApp.isActive && window.isKeyWindow)")
 
         // The mark button on the photo, and the filter shortcuts.
-        lib.mark(.reject)
+        // Pick is always the leftmost button, wherever the real pointer happens to be.
+        lib.mark(.pick)
         lib.select(6)
         await settle()
-        precondition(lib.rejects == 1 && shortcut("3") && lib.filter == .rejects && lib.files.count == 1)
+        precondition(lib.picks == 1 && shortcut("2") && lib.filter == .picks && lib.files.count == 1)
         precondition(shortcut("1") && lib.filter == .all && lib.index == 6)
         await settle()
         await click(find(StageView.self, window.contentView!)!, CGPoint(x: 55, y: 30))
-        precondition(lib.rejects == 0 && lib.index == 6, "rejects \(lib.rejects), index \(lib.index)")
+        precondition(lib.picks == 0 && lib.index == 6, "picks \(lib.picks), index \(lib.index)")
         precondition(shortcut("z"))
         await finish()
-        precondition(lib.rejects == 1)
+        precondition(lib.picks == 1)
         lib.mark(nil)
+
+        // Comparing: a click chooses a photo, its button marks it, and a double-click zooms them all.
+        lib.toggleGrid()
+        lib.setSelection([3, 4, 5], focus: 3)
+        lib.compare()
+        await settle()
+        // Two above one, in reading order.
+        let tiles = findAll(StageView.self, window.contentView!).sorted { (a: StageView, b: StageView) -> Bool in
+            let p = a.convert(CGPoint.zero, to: nil), q = b.convert(CGPoint.zero, to: nil)
+            return p.y == q.y ? p.x < q.x : p.y > q.y
+        }
+        precondition(tiles.count == 3)
+        await click(tiles[2], CGPoint(x: 150, y: 200))
+        precondition(lib.comparing && lib.index == 5, "comparing \(lib.comparing), index \(lib.index), frames \(tiles.map { $0.convert($0.bounds, to: nil) })")
+        await settle()
+        await click(tiles[2], CGPoint(x: 45, y: 26))
+        precondition(lib.picks == 1 && lib.marks[lib.files[5]] == .pick && lib.index == 5)
+        lib.mark(nil)
+        await click(tiles[0], CGPoint(x: 150, y: 200))
+        await click(tiles[0], CGPoint(x: 150, y: 200), count: 2)
+        precondition(lib.index == 3 && lib.zoom == 2)
+        precondition(tiles.allSatisfy { abs(spot($0).x - spot(tiles[0]).x) < 0.001 && abs(spot($0).y - spot(tiles[0]).y) < 0.001 })
+        lib.stopComparing(toGrid: false)
 
         }
 
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
+}
+
+@MainActor private func findAll<T: NSView>(_ type: T.Type, _ view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { findAll(type, $0) } }
+/// Where the photo sits, as a share of its own size.
+@MainActor private func spot(_ view: StageView) -> CGPoint {
+    let p = view.picture
+    return CGPoint(x: (p.position.x - view.bounds.midX) / p.bounds.width, y: (p.position.y - view.bounds.midY) / p.bounds.height)
+}
+
+@MainActor
+private func checkCompare(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish: @MainActor () async -> Void,
+                          _ settle: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    let wide = CGSize(width: 3, height: 2), tall = CGSize(width: 2, height: 3), space = CGSize(width: 1400, height: 900)
+    precondition(Compare.columns([wide, wide], in: space) == 2 && Compare.columns([wide, wide, wide, wide], in: space) == 2)
+    precondition(Compare.columns([tall, tall, tall], in: space) == 3 && Compare.columns([wide, wide], in: CGSize(width: 600, height: 900)) == 1)
+    @MainActor func press(_ code: UInt16, _ text: String = "") { precondition(app.handle(code, text)) }
+    @MainActor func views() -> [StageView] { findAll(StageView.self, app.window.contentView!) }
+    app.window.setContentSize(NSSize(width: 1200, height: 760))
+
+    // From one photo: this and the next. Marks and arrows stay inside the pair.
+    lib.select(2)
+    press(0, "c")
+    precondition(lib.comparing && lib.selected == [2, 3] && lib.index == 2)
+    await settle()
+    precondition(lib.tiles.count == 2 && lib.tiles.values.allSatisfy { !$0.preview } && views().count == 2 && lib.photo != nil)
+    press(0, "x")
+    precondition(lib.index == 2 && lib.rejects == 1 && lib.comparing)
+    lib.undo()
+    await finish()
+    precondition(lib.index == 2 && lib.rejects == 0 && lib.comparing)
+    press(124); precondition(lib.index == 3)
+    press(124); precondition(lib.index == 2)
+    press(123); precondition(lib.index == 3)
+
+    // Zoom and pan are shared, and moving past the edge doesn't build up.
+    press(0, "z")
+    await settle()
+    let scroll = NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 40, wheel2: 60, wheel3: 0)!)!
+    let pair = views()
+    pair[0].scrollWheel(with: scroll)
+    precondition(abs(spot(pair[0]).x) > 0.01 && abs(spot(pair[0]).x - spot(pair[1]).x) < 0.001 && abs(spot(pair[0]).y - spot(pair[1]).y) < 0.001)
+    for _ in 0..<40 { pair[1].scrollWheel(with: scroll) }
+    precondition(abs(spot(pair[0]).x) <= 0.5 && abs(spot(pair[0]).x - spot(pair[1]).x) < 0.001)
+    snapshot("compare-zoom")
+    press(53)
+    precondition(lib.zoom == 1 && lib.comparing)
+    await settle()
+    precondition(views().allSatisfy { abs(spot($0).x) < 0.001 })
+    // Trashing one leaves the other on screen by itself. Undo brings it back.
+    let kept = lib.files[2].path, gone = lib.current!.path
+    press(51)
+    precondition(!lib.comparing && lib.current?.path == kept && lib.tiles.isEmpty)
+    await finish()
+    lib.undo()
+    await finish()
+    precondition(lib.current?.path == gone && lib.files.count == 26 && !lib.comparing)
+    lib.select(25)
+    press(0, "c")
+    precondition(lib.selected == [24, 25] && lib.index == 25)
+    press(53)
+    precondition(!lib.comparing && !lib.grid && lib.selected == [25])
+
+    // From the grid, up to four. Leaving returns to the same selection.
+    lib.toggleGrid()
+    lib.setSelection(IndexSet(0...4), focus: 0)
+    press(0, "c")
+    precondition(!lib.comparing && lib.grid && lib.toast?.text.contains("4") == true)
+    lib.setSelection([1, 4, 8, 12], focus: 4)
+    press(0, "c")
+    precondition(lib.comparing && !lib.grid && lib.index == 4)
+    await settle()
+    lib.mark(.pick)
+    await settle()
+    precondition(views().count == 4 && lib.tiles.count == 4)
+    snapshot("compare")
+    lib.mark(nil)
+    press(51)
+    precondition(lib.comparing && lib.selected == [1, 7, 11])
+    await finish()
+    lib.undo()
+    await finish()
+    precondition(lib.comparing && lib.selected == [1, 4, 8, 12] && lib.index == 4)
+    await settle()
+    precondition(lib.tiles.count == 4)
+    // A rescan and a new order keep the same photos.
+    let paths = Set(lib.compared.map(\.path))
+    lib.sort(by: .newest)
+    precondition(Set(lib.compared.map(\.path)) == paths)
+    lib.sort(by: .name)
+    lib.open(folder)
+    await settle()
+    precondition(lib.comparing && lib.selected == [1, 4, 8, 12])
+    press(53)
+    precondition(lib.grid && !lib.comparing && lib.selected == [1, 4, 8, 12])
+    press(0, "c"); press(36)
+    precondition(!lib.grid && !lib.comparing && lib.selected.count == 1)
+    // Under a filter, a photo that stops matching drops out of the comparison.
+    lib.show(.unmarked)
+    lib.toggleGrid()
+    lib.setSelection([0, 1, 2], focus: 0)
+    press(0, "c"); press(0, "x")
+    precondition(lib.comparing && lib.selected == [0, 1] && lib.current?.name == "Frame 2.jpg")
+    press(0, "x")
+    precondition(!lib.comparing && lib.current?.name == "Frame 3.jpg")
+    lib.show(.all)
+
+    // An unreadable file and one of another shape.
+    let odd = folder.appendingPathComponent("Odd")
+    try! FileManager.default.createDirectory(at: odd, withIntermediateDirectories: true)
+    try! FileManager.default.copyItem(at: folder.appendingPathComponent("Frame 1.jpg"), to: odd.appendingPathComponent("1.jpg"))
+    try! Data("not a photo".utf8).write(to: odd.appendingPathComponent("2.jpg"))
+    lib.open(odd)
+    await settle()
+    lib.select(0)
+    press(0, "c")
+    await settle()
+    precondition(lib.comparing && lib.unreadable == [lib.files[1].id] && lib.tiles.count == 1)
+    press(124)
+    precondition(lib.current?.name == "2.jpg" && lib.photo == nil)
+    lib.open(folder)
+    precondition(!lib.comparing)
+    try! FileManager.default.removeItem(at: odd)
+    for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
+    lib.marks.flush()
+    lib.undos = []
+    lib.open(folder)
+    await settle()
 }
 
 private func checkSorting() {

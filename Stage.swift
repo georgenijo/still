@@ -4,6 +4,9 @@ import SwiftUI
 /// Draws the photo as one GPU layer. Zoom, pan and rotation only change its transform.
 final class StageView: NSView {
     weak var lib: Library?
+    /// Set while comparing.
+    var link: Link?
+    var focus: (() -> Void)?
     var contextMenu: (() -> NSMenu?)?
     let picture = CALayer()
     private var photo: Photo?
@@ -39,6 +42,7 @@ final class StageView: NSView {
 
     func show(_ new: Photo?, id: String?, zoom: CGFloat) {
         if self.id != id || zoom == 1 { offset = .zero }
+        if zoom == 1 { link?.spot = .zero }
         if zoom != self.zoom && self.zoom > 1 && zoom > 1 { offset.x *= zoom / self.zoom; offset.y *= zoom / self.zoom }
         self.id = id
         self.zoom = zoom
@@ -56,6 +60,7 @@ final class StageView: NSView {
     private func place() {
         guard let photo else { return }
         let scale = fit * zoom
+        if let link { offset = CGPoint(x: link.spot.x * photo.size.width * scale, y: link.spot.y * photo.size.height * scale) }
         let x = max(0, (photo.size.width * scale - bounds.width) / 2), y = max(0, (photo.size.height * scale - bounds.height) / 2)
         offset = CGPoint(x: max(-x, min(x, offset.x)), y: max(-y, min(y, offset.y)))
         let level = photo.level(scale * (window?.backingScaleFactor ?? 2)) as AnyObject
@@ -64,34 +69,49 @@ final class StageView: NSView {
         picture.setAffineTransform(StageView.turn(photo.orientation))
         picture.position = CGPoint(x: bounds.midX + offset.x, y: bounds.midY + offset.y)
     }
+    /// Shows the new zoom and offset here, and in any photos compared with this one.
+    private func moved() {
+        guard let link, let photo else { return place() }
+        let w = photo.size.width * fit * zoom, h = photo.size.height * fit * zoom
+        let x = max(0, (w - bounds.width) / 2), y = max(0, (h - bounds.height) / 2)
+        link.spot = CGPoint(x: max(-x, min(x, offset.x)) / w, y: max(-y, min(y, offset.y)) / h)
+        place()
+        link.moved(by: self, to: zoom)
+    }
+    func follow(_ zoom: CGFloat) {
+        self.zoom = zoom
+        place()
+    }
     /// Zooms while keeping the point under the cursor still.
     private func zoom(to new: CGFloat, at event: NSEvent) {
         let target = max(1, min(8, new)), point = convert(event.locationInWindow, from: nil)
         let from = CGPoint(x: point.x - bounds.midX, y: point.y - bounds.midY), ratio = target / zoom
         offset = CGPoint(x: from.x - (from.x - offset.x) * ratio, y: from.y - (from.y - offset.y) * ratio)
         zoom = target
-        place()
+        moved()
         lib?.zoom = target
     }
     override func magnify(with event: NSEvent) { zoom(to: zoom * (1 + event.magnification), at: event) }
     override func mouseDown(with event: NSEvent) {
         dragged = .zero
+        focus?()
         if event.clickCount == 2 { zoom(to: zoom > 1 ? 1 : 2, at: event) }
     }
     override func mouseDragged(with event: NSEvent) {
         dragged.x += event.deltaX
-        if zoom > 1 { offset.x += event.deltaX; offset.y -= event.deltaY; place() }
+        if zoom > 1 { offset.x += event.deltaX; offset.y -= event.deltaY; moved() }
     }
     override func mouseUp(with event: NSEvent) {
-        if zoom == 1 && abs(dragged.x) > 65 { lib?.step(dragged.x < 0 ? 1 : -1) }
+        if link == nil && zoom == 1 && abs(dragged.x) > 65 { lib?.step(dragged.x < 0 ? 1 : -1) }
         dragged = .zero
     }
     override func scrollWheel(with event: NSEvent) {
         if zoom > 1 {
             offset.x += event.scrollingDeltaX
             offset.y -= event.scrollingDeltaY
-            return place()
+            return moved()
         }
+        if link != nil { return }
         // One photo per trackpad swipe.
         if event.phase == .began { dragged = .zero; swiped = false }
         guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty, !swiped else { return }
@@ -102,21 +122,30 @@ final class StageView: NSView {
             lib?.step(dragged.x < 0 ? 1 : -1)
         }
     }
-    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        focus?()
+        return contextMenu?()
+    }
 }
 
 struct StagePicture: NSViewRepresentable {
     @ObservedObject var lib: Library
+    let photo: Photo?
+    let item: Item?
+    var link: Link?
     func makeNSView(context: Context) -> StageView {
         let view = StageView()
         view.lib = lib
+        view.link = link
+        link?.add(view)
+        if let item, link != nil { view.focus = { [weak lib] in lib?.focus(item) } }
         view.contextMenu = { (NSApp.delegate as? StillApp)?.photoMenu() }
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.image)
         return view
     }
     func updateNSView(_ view: StageView, context: Context) {
-        view.setAccessibilityLabel(lib.current?.name)
-        view.show(lib.photo, id: lib.current?.id, zoom: lib.zoom)
+        view.setAccessibilityLabel(item?.name)
+        view.show(photo, id: item?.id, zoom: lib.zoom)
     }
 }

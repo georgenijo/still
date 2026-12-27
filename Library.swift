@@ -154,6 +154,12 @@ final class Library: ObservableObject {
     @Published private(set) var selected = IndexSet()
     @Published var grid = false
     @Published var info = false
+    /// While true, `selected` holds the photos side by side and `index` the one keys act on.
+    @Published private(set) var comparing = false
+    @Published private(set) var tiles = [String: Photo]()
+    @Published private(set) var unreadable = Set<String>()
+    private(set) var link = Link()
+    private var cameFromGrid = false
     @Published var zoom: CGFloat = 1
     @Published var busy = false
     @Published var message: String?
@@ -230,6 +236,7 @@ final class Library: ObservableObject {
             message = nil
             skipped = 0
             grid = false
+            comparing = false
             steps += 1
             filter = .all
             replace([], showing: nil)
@@ -311,6 +318,7 @@ final class Library: ObservableObject {
         if let first = selected.first, !selected.contains(index) { index = selected.integerGreaterThan(index) ?? first }
         anchor = index
         if list.isEmpty { grid = false }
+        if comparing && selected.count < 2 { comparing = false }
         show()
     }
     private var chosen: Set<String> { Set(selected.map { files[$0].path }) }
@@ -338,7 +346,7 @@ final class Library: ObservableObject {
         guard !new.isEmpty else { return }
         let list = order.sorted(all + new), added = Set(new.map(\.path))
         let first = focus ? list.first { added.contains($0.path) && filter.shows(marks[$0]) }?.path : nil
-        replace(list, showing: first ?? current?.path, selecting: first != nil ? added : chosen)
+        replace(list, showing: first ?? current?.path, selecting: first == nil ? chosen : comparing && chosen.count + added.count <= Library.mostCompared ? chosen.union(added) : added)
     }
     /// Follows renamed files, keeping the same photos shown and selected.
     func relocate(_ moves: [Move]) {
@@ -358,6 +366,8 @@ final class Library: ObservableObject {
 
     /// Displays the current photo, keeping zoom if it is already on screen.
     private func show(direction: Int = 1) {
+        if comparing { return showTiles() }
+        if !tiles.isEmpty { tiles = [:] }
         guard let item = current else {
             shown = nil; photo = nil; failed = false; zoom = 1
             photos.pin([])
@@ -384,12 +394,69 @@ final class Library: ObservableObject {
             guard let self, shown == item.id else { return }
             if let full { photo = full } else { photo = nil; failed = true }
             // Huge photos keep one neighbor, to limit memory.
-            if let full, full.width * full.height > 60_000_000 { photos.pin([item] + around.prefix(1)) }
+            if let full, full.isHuge { photos.pin([item] + around.prefix(1)) }
         })
         // Started together. Waiting for the current photo first made HEIC slower, not faster.
         for near in around { tickets.append(photos.load(near, urgent: false)) }
         // Cancelled last, so work that is still wanted carries over.
         old.forEach(photos.cancel)
+    }
+    /// Loads every photo being compared.
+    private func showTiles() {
+        let items = compared, ids = Set(items.map(\.id))
+        if !Set(tiles.keys).isSubset(of: ids) { tiles = tiles.filter { ids.contains($0.key) } }
+        unreadable.formIntersection(ids)
+        shown = nil
+        failed = false
+        let old = tickets
+        tickets = []
+        photos.pin(items.filter { tiles[$0.id].map { !$0.isHuge } ?? true })
+        for item in items where tiles[item.id]?.preview != false && !unreadable.contains(item.id) {
+            if tiles[item.id] == nil { tiles[item.id] = photos.cached(item)?.lighter ?? thumbs.cached(item) }
+            if tiles[item.id]?.preview == false { continue }
+            if tiles[item.id] == nil {
+                thumbs.glance(item) { [weak self] rough in
+                    guard let self, comparing, compared.contains(item), tiles[item.id] == nil, !unreadable.contains(item.id) else { return }
+                    tiles[item.id] = rough
+                    if item == current { photo = rough }
+                }
+            }
+            tickets.append(photos.load(item) { [weak self] full in
+                guard let self, comparing, compared.contains(item) else { return }
+                if let full { tiles[item.id] = full.lighter } else { tiles[item.id] = nil; unreadable.insert(item.id) }
+                // Several huge photos at full size would fill memory.
+                if full?.isHuge == true { photos.pin(compared.filter { tiles[$0.id]?.isHuge != true }) }
+                if item == current { photo = tiles[item.id] }
+            })
+        }
+        photo = current.flatMap { tiles[$0.id] }
+        old.forEach(photos.cancel)
+    }
+    func beginComparing(_ set: IndexSet) {
+        steps += 1
+        cameFromGrid = grid
+        link = Link()
+        tiles = [:]
+        unreadable = []
+        selected = set
+        if !set.contains(index) { index = set.first! }
+        anchor = index
+        zoom = 1
+        comparing = true
+        grid = false
+        show()
+    }
+    /// Back to the grid with the same selection, or to the single photo.
+    func stopComparing(toGrid: Bool? = nil) {
+        guard comparing else { return }
+        steps += 1
+        comparing = false
+        if toGrid ?? cameFromGrid { grid = true } else { selected = [index] }
+        anchor = index
+        show()
+    }
+    func focus(_ item: Item) {
+        if comparing, item != current, let place = selected.first(where: { files[$0] == item }) { select(place) }
     }
     private func cancelLoads() {
         tickets.forEach(photos.cancel)
@@ -400,6 +467,15 @@ final class Library: ObservableObject {
     func select(_ position: Int) {
         guard files.indices.contains(position) else { return }
         steps += 1
+        if comparing {
+            if selected.contains(position) {
+                index = position
+                anchor = position
+                photo = tiles[files[position].id]
+                return
+            }
+            comparing = false
+        }
         let back = position == index - 1 || (index == 0 && position == files.count - 1 && position > 1)
         index = position
         anchor = position
@@ -407,6 +483,11 @@ final class Library: ObservableObject {
         show(direction: back ? -1 : 1)
     }
     func step(_ delta: Int) {
+        if comparing {
+            let places = Array(selected)
+            guard let at = places.firstIndex(of: index) else { return }
+            return select(places[((at + delta) % places.count + places.count) % places.count])
+        }
         if !files.isEmpty { select(((index + delta) % files.count + files.count) % files.count) }
     }
     /// Arrow keys in the grid. Stops at the ends, and Shift extends the selection.
@@ -444,7 +525,7 @@ final class Library: ObservableObject {
     }
     func toggleGrid() {
         guard current != nil else { return }
-        if grid { openSelected() } else { selected = [index]; anchor = index; grid = true }
+        if comparing { stopComparing(toGrid: true) } else if grid { openSelected() } else { selected = [index]; anchor = index; grid = true }
     }
     func reveal(_ chosen: [Item]? = nil) {
         let items = chosen ?? targets

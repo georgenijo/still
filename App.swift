@@ -88,7 +88,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Returns whether the key was used up.
     func key(_ event: NSEvent) -> Bool {
         // Holding Delete, with or without ⌘, or a mark key must not run through the folder.
-        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
+        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u", "c"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
         guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
         // Buttons and sliders reached with the keyboard need these themselves.
         if [36, 49, 123, 124, 125, 126].contains(event.keyCode), let focus = window.firstResponder as? NSView,
@@ -104,18 +104,21 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case 51, 117: lib.trash()
         case 49: lib.toggleGrid()
         case 36:
-            guard lib.grid else { return false }
-            lib.openSelected()
+            if lib.comparing { lib.stopComparing(toGrid: false) }
+            else if lib.grid { lib.openSelected() }
+            else { return false }
         case 53:
             if lib.grid { lib.openSelected() }
             else if lib.zoom > 1 { lib.setZoom(1) }
             else if lib.info { lib.info = false }
+            else if lib.comparing { lib.stopComparing() }
             else if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
         default:
             switch text {
             case "p": lib.mark(.pick)
             case "x": lib.mark(.reject)
             case "u": lib.mark(nil)
+            case "c": lib.compare()
             case "g": lib.toggleGrid()
             case "f": full()
             case "i": details()
@@ -173,6 +176,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         view.addItem(.separator())
         command(view,"Toggle Grid",#selector(toggle),"g")
+        command(view,"Compare  (C)",#selector(compare),"")
         command(view,"Photo Details",#selector(details),"i")
         view.addItem(.separator())
         command(view,"Zoom In",#selector(zoomIn),"=")
@@ -230,6 +234,9 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(rename(_:)): return lib.targets.count == 1
         case #selector(moveTo(_:)), #selector(copyTo(_:)), #selector(trash(_:)), #selector(reveal(_:)), #selector(copy(_:)): return !lib.targets.isEmpty
         case #selector(selectAll(_:)): return lib.grid
+        case #selector(compare):
+            item.state = lib.comparing ? .on : .off
+            return lib.files.count > 1
         case #selector(pick), #selector(reject), #selector(unmark): return !lib.targets.isEmpty
         case #selector(trashRejects): return lib.rejects > 0 && !lib.busy
         case #selector(setFilter(_:)):
@@ -250,6 +257,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func reload() { if let folder = lib.root { lib.open(folder) } }
     @objc func reveal(_ sender: Any?) { lib.reveal(items(sender)) }
     @objc func details() { if lib.grid { lib.openSelected() }; lib.info.toggle() }
+    @objc func compare() { lib.compare() }
     @objc func toggle() { lib.toggleGrid() }
     @objc func full() { window.toggleFullScreen(nil) }
     @objc func zoomIn() { lib.setZoom(lib.zoom * 1.4) }
