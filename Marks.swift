@@ -3,7 +3,10 @@ import AppKit
 enum Mark: String, Codable, Sendable { case pick = "p", reject = "x" }
 
 enum Filter: String, CaseIterable, Sendable {
-    case all = "All", picks = "Picks", rejects = "Rejects", unmarked = "Unmarked"
+    case all = "All", picks = "Picks", rejects = "Rejects", unmarked = "Unmarked", similar = "Similar", blurry = "Blurry"
+
+    /// Found by looking at the photos, see Similar.swift.
+    var searches: Bool { self == .similar || self == .blurry }
 
     func shows(_ mark: Mark?) -> Bool {
         switch self {
@@ -11,6 +14,8 @@ enum Filter: String, CaseIterable, Sendable {
         case .picks: return mark == .pick
         case .rejects: return mark == .reject
         case .unmarked: return mark == nil
+        // Marks don’t matter to these.
+        case .similar, .blurry: return true
         }
     }
 }
@@ -86,12 +91,13 @@ final class MarkStore {
 }
 
 extension Library {
-    func count(_ filter: Filter) -> Int {
+    func count(_ filter: Filter) -> Int? {
         switch filter {
         case .all: return all.count
         case .picks: return picks
         case .rejects: return rejects
         case .unmarked: return all.count - picks - rejects
+        case .similar, .blurry: return nil
         }
     }
 
@@ -100,18 +106,24 @@ extension Library {
         let items = targets
         guard !items.isEmpty else { return }
         let mark = new != nil && items.allSatisfy({ marks[$0] == new }) ? nil : new
+        let last = index == files.count - 1, leaves = !filter.shows(mark)
+        guard apply(mark, to: items) else { return }
+        // In a filtered list the next photo has already slid into place.
+        if !grid && !comparing && mark != nil && !leaves && !last { step(1) }
+    }
+
+    /// Undone in one step. Returns whether anything changed.
+    @discardableResult
+    func apply(_ mark: Mark?, to items: [Item]) -> Bool {
         let changed = items.filter { marks[$0] != mark }
-        guard !changed.isEmpty else { return }
+        guard !changed.isEmpty else { return false }
         undos.append(Undo(verb: mark == nil ? "Unmark" : mark == .pick ? "Pick" : "Reject", moves: [],
                           marks: changed.map { ($0.path, marks.entries[$0.path]) }))
         // An older toast's Undo button would now undo this instead.
         if toast?.undo == true { toast = nil }
         changed.forEach { marks.set(mark, $0) }
-        let last = index == files.count - 1
-        let leaves = !filter.shows(mark)
         refreshMarks()
-        // In a filtered list the next photo has already slid into place.
-        if !grid && !comparing && mark != nil && !leaves && !last { step(1) }
+        return true
     }
 
     func restoreMarks(_ old: [(path: String, entry: MarkStore.Entry?)]) {

@@ -47,7 +47,9 @@ struct Header: View {
                         ForEach(Order.allCases, id: \.self) { Text($0.rawValue) }
                     }
                     Picker("Show", selection: Binding(get: { lib.filter }, set: { lib.show($0) })) {
-                        ForEach(Filter.allCases, id: \.self) { Text("\($0.rawValue) (\(lib.count($0).formatted()))") }
+                        ForEach(Filter.allCases, id: \.self) { filter in
+                            Text(lib.count(filter).map { "\(filter.rawValue) (\($0.formatted()))" } ?? "\(filter.rawValue)")
+                        }
                     }
                     Divider()
                     ForEach(lib.volumes, id: \.self) { drive in
@@ -204,12 +206,20 @@ struct ToastView: View {
 /// Appears while only some photos are shown, so hidden ones are never a mystery.
 struct FilterBar: View {
     @ObservedObject var lib: Library
+    private var summary: String {
+        if lib.analysis != nil { return "Looking for \(lib.filter.rawValue.lowercased()) photos" }
+        if lib.filter == .similar { return "\(photoCount(lib.files.count)) in \(lib.groupCount == 1 ? "1 group" : "\(lib.groupCount.formatted()) groups") that look alike" }
+        return "Showing \(lib.filter.rawValue.lowercased()): \(lib.files.count.formatted()) of \(photoCount(lib.all.count))"
+    }
     var body: some View {
         HStack(spacing: 14) {
-            Text("Showing \(lib.filter.rawValue.lowercased()): \(lib.files.count.formatted()) of \(photoCount(lib.all.count))").monospacedDigit().foregroundStyle(.secondary)
+            Text(summary).monospacedDigit().foregroundStyle(.secondary)
             Spacer()
             if lib.filter == .rejects && lib.rejects > 0 {
                 Button("Move all to Trash…") { lib.trashRejects() }.disabled(lib.busy)
+            }
+            if lib.filter == .similar && !lib.files.isEmpty && lib.analysis == nil {
+                Button("Reject all but the sharpest") { lib.keepSharpest() }.help("Marks the others in each group. Nothing is deleted.")
             }
             Button("Show all") { lib.show(.all) }
         }.font(.system(size: 12)).controlSize(.small).padding(.horizontal, 18).frame(height: 34).background(charcoal)
@@ -222,15 +232,19 @@ struct Viewer: View {
         VStack(spacing:0) {
             Header(lib:lib)
             if lib.filter != .all && !lib.all.isEmpty { FilterBar(lib: lib) }
-            if lib.busy && lib.all.isEmpty {
+            if lib.filter.searches, let progress = lib.analysis {
+                Spacer()
+                Searching(lib: lib, progress: progress)
+                Spacer()
+            } else if lib.busy && lib.all.isEmpty {
                 Spacer()
                 ProgressView("Looking for photos…").controlSize(.small)
                 Spacer()
             } else if lib.files.isEmpty && !lib.all.isEmpty {
                 Spacer()
                 VStack(spacing: 16) {
-                    Text(lib.filter == .unmarked ? "Every photo is marked" : "No \(lib.filter.rawValue.lowercased()) yet").font(.system(size: 21, weight: .medium))
-                    Text(lib.filter == .unmarked ? "You’ve been through them all." : "Press P to pick a photo or X to reject it.").foregroundStyle(.secondary)
+                    Text(lib.filter == .unmarked ? "Every photo is marked" : lib.filter.searches ? "No \(lib.filter.rawValue.lowercased()) photos found" : "No \(lib.filter.rawValue.lowercased()) yet").font(.system(size: 21, weight: .medium))
+                    Text(lib.filter == .similar ? "Nothing here looks like a copy or part of a burst." : lib.filter == .blurry ? "Every photo has something in focus." : lib.filter == .unmarked ? "You’ve been through them all." : "Press P to pick a photo or X to reject it.").foregroundStyle(.secondary)
                     Button("Show all") { lib.show(.all) }.controlSize(.large)
                 }
                 Spacer()

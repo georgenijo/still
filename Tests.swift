@@ -176,6 +176,8 @@ func runTests(_ lib: Library) {
         precondition(names() == all && lib.filter == .all)
         await checkCompare(app, lib, folder, finish, settle, snapshot)
         precondition(names() == all && !lib.comparing)
+        await checkSimilar(app, lib, folder, finish, settle, snapshot)
+        precondition(names() == all && lib.filter == .all)
 
         // Real clicks and menu shortcuts. These need the window on screen: STILL_TEST_WINDOW=1.
         if StillApp.showsTests {
@@ -276,7 +278,7 @@ func runTests(_ lib: Library) {
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -406,6 +408,140 @@ private func checkCompare(_ app: StillApp, _ lib: Library, _ folder: URL, _ fini
     lib.undos = []
     lib.open(folder)
     await settle()
+}
+
+/// Draws scenes that differ, bursts of the same scene, copies, and blurred versions, then checks what is found.
+@MainActor
+private func checkSimilar(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish: @MainActor () async -> Void,
+                          _ settle: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    let fm = FileManager.default, dir = folder.appendingPathComponent("Alike")
+    try! fm.createDirectory(at: dir.appendingPathComponent("Copies"), withIntermediateDirectories: true)
+    let w = 1200, h = 800, space = CGColorSpace(name: CGColorSpace.sRGB)!
+    func scene(_ seed: Int, shift: CGFloat = 0) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        var state = UInt64(seed * 7919 + 1)
+        func random() -> CGFloat { state = state &* 6364136223846793005 &+ 1442695040888963407; return CGFloat(state >> 33) / CGFloat(1 << 31) }
+        for i in 0..<70 {
+            ctx.setFillColor(CGColor(srgbRed: random(), green: random(), blue: random(), alpha: 1))
+            let size = i < 12 ? 500 * random() + 200 : 130 * random() + 20
+            ctx.fill(CGRect(x: random() * 1300 - 150 + shift, y: random() * 900 - 150, width: size, height: size * (0.4 + random())))
+        }
+        return ctx.makeImage()!
+    }
+    func blurred(_ image: CGImage, _ amount: Double) -> CGImage {
+        let input = CIImage(cgImage: image)
+        return CIContext().createCGImage(input.clampedToExtent().applyingGaussianBlur(sigma: amount), from: input.extent)!
+    }
+    func small(_ image: CGImage) -> CGImage {
+        let ctx = CGContext(data: nil, width: 480, height: 320, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 480, height: 320))
+        return ctx.makeImage()!
+    }
+    func save(_ image: CGImage, _ name: String, minute: Double) {
+        let url = dir.appendingPathComponent(name)
+        let out = CGImageDestinationCreateWithURL(url as CFURL, (name.hasSuffix("png") ? "public.png" : "public.jpeg") as CFString, 1, nil)!
+        CGImageDestinationAddImage(out, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        CGImageDestinationFinalize(out)
+        try! fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + minute * 60)], ofItemAtPath: url.path)
+    }
+    // Ten scenes, all shot in the same minute.
+    for i in 0..<10 { save(scene(i), "A\(i).jpg", minute: Double(i) * 0.05) }
+    // A burst with a little movement, where the middle one is sharpest. One shot has a second file, as RAW and JPEG pairs do.
+    save(blurred(scene(20), 0.5), "B1.jpg", minute: 60)
+    save(scene(20, shift: 6), "B2.jpg", minute: 60.05)
+    save(scene(20, shift: 6), "B2.png", minute: 60.05)
+    save(blurred(scene(20, shift: 12), 0.7), "B3.jpg", minute: 60.1)
+    // A smaller copy made much later, and one badly out of focus.
+    save(small(scene(3)), "Copies/A3 small.jpg", minute: 90000)
+    save(blurred(scene(30), 14), "C.jpg", minute: 200)
+    save(blurred(scene(31), 0.8), "D.jpg", minute: 300)
+
+    try? fm.removeItem(at: LookCache.standard.file)
+    lib.open(dir)
+    await settle()
+    let total = lib.all.count
+    precondition(total == 17, "\(total)")
+    @MainActor func search(_ filter: Filter) async {
+        lib.show(filter)
+        for _ in 0..<600 where lib.analysis != nil { try? await Task.sleep(for: .milliseconds(20)) }
+        precondition(lib.analysis == nil)
+    }
+    @MainActor func shown() -> [String] { lib.files.map(\.name) }
+    // Leaving part way through is harmless.
+    lib.show(.similar)
+    precondition(lib.analysis != nil && lib.files.isEmpty)
+    lib.show(.all)
+    await settle()
+    precondition(lib.analysis == nil && lib.files.count == total)
+
+    await search(.similar)
+    precondition(shown() == ["A3.jpg", "A3 small.jpg", "B1.jpg", "B2.jpg", "B2.png", "B3.jpg"], "\(shown())")
+    precondition(lib.groupCount == 2 && lib.grid && lib.shaded.count == 4)
+    precondition(lib.sharpest.map { ($0 as NSString).lastPathComponent }.sorted().first == "A3.jpg" && lib.sharpest.count == 2)
+    await settle()
+    snapshot("similar")
+    // Compare opens the whole group.
+    lib.select(3)
+    lib.compare()
+    precondition(lib.selected == IndexSet(2...5))
+    await settle()
+    snapshot("similar-compare")
+    lib.stopComparing()
+    // Rejecting keeps the sharpest of each group, both files of its shot, and anything already marked.
+    lib.keepSharpest()
+    @MainActor func rejects() -> [String] { lib.all.filter { lib.marks[$0] == .reject }.map(\.name).sorted() }
+    precondition(rejects() == ["A3 small.jpg", "B1.jpg", "B3.jpg"], "\(rejects())")
+    precondition(lib.toast?.undo == true && lib.files.count == 6)
+    await settle()
+    snapshot("similar-kept")
+    lib.undo()
+    await finish()
+    precondition(rejects().isEmpty)
+    lib.marks.set(.pick, lib.files[2])
+    lib.keepSharpest()
+    precondition(rejects() == ["A3 small.jpg", "B2.jpg", "B2.png", "B3.jpg"], "\(rejects())")
+    lib.undo()
+    await finish()
+    lib.marks.set(nil, lib.files[2])
+    // With one of two gone, the other has nothing to match. Undo brings back both.
+    lib.select(1)
+    lib.trash()
+    await finish()
+    precondition(shown() == ["B1.jpg", "B2.jpg", "B2.png", "B3.jpg"] && lib.groupCount == 1)
+    lib.undo()
+    await finish()
+    precondition(lib.files.count == 6)
+    lib.rename(lib.files[0], to: "Renamed")
+    await finish()
+    precondition(lib.files.count == 6 && shown().contains("Renamed.jpg"))
+    lib.undo()
+    await finish()
+
+    await search(.blurry)
+    precondition(shown() == ["C.jpg"], "\(shown()) \(lib.all.map { ($0.name, lib.looks[$0.id]?.focus ?? -1) })")
+    lib.show(.all)
+    // The next launch reuses what was learned, and an unreadable cache is ignored.
+    for _ in 0..<100 where LookCache.standard.read().count < total { try? await Task.sleep(for: .milliseconds(20)) }
+    let saved = LookCache.standard.read()
+    precondition(lib.all.allSatisfy { saved[$0.id] == lib.looks[$0.id] } && !saved.isEmpty)
+    let junk = LookCache(file: URL(fileURLWithPath: "build/junk.plist"))
+    try! Data("junk".utf8).write(to: junk.file)
+    precondition(junk.read().isEmpty)
+    // Nearly blank photos aren't all copies of each other.
+    let ctx = CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let blank = Look(ctx.makeImage()!)!
+    precondition(!blank.resembles(blank, close: true) && blank.focus == nil)
+
+    lib.undos = []
+    for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
+    lib.marks.flush()
+    try! fm.removeItem(at: dir)
+    lib.open(folder)
+    await settle()
+    await search(.similar)
+    lib.show(.all)
+    if lib.grid { lib.toggleGrid() }
 }
 
 private func checkSorting() {

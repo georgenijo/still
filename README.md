@@ -22,6 +22,14 @@ Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer
 
 Press C to see a photo beside the next one, or select up to four in the grid first. Zooming and panning move all of them together, so it's easy to see which is sharpest. Click a photo or use the arrow keys to choose the one that P, X and Delete act on. Return opens it alone, and Esc goes back.
 
+## Similar and blurry photos
+
+Choose **Similar** from the folder menu, or press ⌘5, to see bursts and copies of the same photo grouped together. C compares a whole group. **Reject all but the sharpest** marks the rest as rejects and leaves alone anything you already marked. It never deletes, and ⌘Z undoes it.
+
+**Blurry** (⌘6) shows photos where nothing is in focus. It only catches clear cases, so a slightly soft photo won't be listed.
+
+The first search reads every photo in the folder, which takes a while on a slow drive. Later ones only read new photos. What Still learns about each photo is kept in `~/Library/Caches/local.still.viewer/looks.plist`, and never leaves your Mac.
+
 ## Files
 
 Rename, move, copy or trash photos from the File menu or by right-clicking. In the grid, select several with Shift, ⌘ or by dragging around them, and drag them out to copy them to Finder or another app.
@@ -57,6 +65,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | U | Clear the mark |
 | C | Compare side by side |
 | ⌘1 to ⌘4 | Show all, picks, rejects or unmarked |
+| ⌘5, ⌘6 | Find similar or blurry photos |
 | Delete | Move to Trash |
 | ⌘Z | Undo |
 | ⌘E | Rename |
