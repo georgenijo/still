@@ -33,9 +33,9 @@ struct Header: View {
                 VStack(spacing: 2) {
                     Text(lib.grid ? lib.name : file.name).font(.system(size: 13, weight: .semibold))
                         .lineLimit(1).truncationMode(.middle)
-                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : lib.comparing ? "Comparing \(photoCount(lib.selected.count))" : "\(lib.index+1) of \(lib.files.count)")
+                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : lib.comparing ? "Comparing \(photoCount(lib.selected.count))" : "\(lib.index+1) of \(lib.files.count)\(lib.edits[file] == nil ? "" : "  ·  Edited")")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                }.padding(.horizontal, 290)
+                }.padding(.horizontal, 328)
             } else { Text("Still").fontWeight(.semibold) }
             HStack(spacing: 4) {
                 Menu {
@@ -81,6 +81,7 @@ struct Header: View {
                     } else {
                         Tool(symbol: lib.zoom > 1 ? "minus.magnifyingglass" : "plus.magnifyingglass", hint: "Zoom or fit (Z)", selected: lib.zoom > 1) { lib.setZoom(lib.zoom > 1 ? 1 : 2) }
                         Tool(symbol: "info.circle", hint: "Photo details (I)", selected: lib.info) { lib.info.toggle() }
+                        Tool(symbol: "slider.horizontal.3", hint: "Edit (E)", selected: lib.editing && !lib.info && !lib.comparing) { if lib.info { lib.info = false; lib.editing = false }; lib.toggleEditing() }
                         Divider().frame(height: 16).padding(.horizontal, 6)
                     }
                     if lib.files.count > 1 {
@@ -114,7 +115,8 @@ struct Stage: View {
     @State private var over = false
     var body: some View {
         ZStack {
-            StagePicture(lib: lib, photo: lib.photo, item: lib.current)
+            StagePicture(lib: lib, photo: lib.photo, item: lib.current, inset: lib.draft == nil ? 0 : CropFrame.inset)
+            if lib.draft != nil, let size = lib.uncroppedSize { CropFrame(lib: lib, size: size) }
             if lib.failed {
                 VStack(spacing: 14) {
                     Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
@@ -122,7 +124,7 @@ struct Stage: View {
                     Button("Try again") { lib.retry() }
                 }
             }
-            if lib.files.count > 1 {
+            if lib.files.count > 1 && lib.draft == nil {
                 HStack {
                     arrow(-1)
                     Spacer()
@@ -130,7 +132,7 @@ struct Stage: View {
                 }.padding(.horizontal, 16).opacity(over ? 1 : 0.8)
             }
             let mark = lib.current.flatMap { lib.marks[$0] }
-            if lib.current != nil && (over || mark != nil) {
+            if lib.current != nil && lib.draft == nil && (over || mark != nil) {
                 VStack { Spacer()
                     HStack(spacing: 8) {
                         if over || mark == .pick { Flag(mark: .pick, on: mark == .pick) { lib.mark(.pick) } }
@@ -265,7 +267,7 @@ struct Viewer: View {
             else {
                 HStack(spacing:0) {
                     if lib.comparing { Compare(lib: lib) } else { Stage(lib:lib) }
-                    if lib.info { Details(lib:lib) }
+                    if lib.info { Details(lib:lib) } else if lib.editing { EditPanel(lib: lib) }
                 }
                 if !lib.comparing { Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal) }
             }

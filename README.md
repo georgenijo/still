@@ -30,6 +30,16 @@ Choose **Similar** from the folder menu, or press ⌘5, to see bursts and copies
 
 The first search reads every photo in the folder, which takes a while on a slow drive. Later ones only read new photos. What Still learns about each photo is kept in `~/Library/Caches/local.still.viewer/looks.plist`, and never leaves your Mac.
 
+## Editing
+
+Press E to adjust exposure, contrast, highlights, shadows, warmth and saturation, or to rotate and crop. Double-click a slider's name to reset it, and hold \ to see the photo without the adjustments. ⌘Z undoes each change.
+
+The original file never changes. Edits are saved on your Mac in `~/Library/Application Support/local.still.viewer/edits.json`, follow photos you rename or move in Still, and show only in Still. Copying or dragging a photo out gives you the original.
+
+To use an edited photo elsewhere, choose **Export a Copy** (⇧⌘E). It saves a new JPEG, HEIC or PNG at full size with the camera details, and never replaces a file.
+
+⌥⌘C and ⌥⌘V copy the look of one photo to others.
+
 ## Files
 
 Rename, move, copy or trash photos from the File menu or by right-clicking. In the grid, select several with Shift, ⌘ or by dragging around them, and drag them out to copy them to Finder or another app.
@@ -64,6 +74,12 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | P, X | Pick or reject, then go to the next photo |
 | U | Clear the mark |
 | C | Compare side by side |
+| E | Edit |
+| K | Crop. Return accepts, Esc cancels |
+| [ ] | Rotate left or right |
+| \ | Hold to see the photo without adjustments |
+| ⌥⌘C, ⌥⌘V | Copy and paste edits |
+| ⇧⌘E | Export a copy |
 | ⌘1 to ⌘4 | Show all, picks, rejects or unmarked |
 | ⌘5, ⌘6 | Find similar or blurry photos |
 | Delete | Move to Trash |
@@ -84,7 +100,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 zsh test.sh
 ```
 
-This works only on generated sample images and stays in the background. Set `STILL_TEST_WINDOW=1` to include real clicks and shortcuts, which need a window on screen. `STILL_TEST_DIR` runs the checks on another drive, and `STILL_TEST_OTHER` adds moves to a second one.
+This works only on generated sample images and stays in the background. Set `STILL_TEST_WINDOW=1` to include real clicks and shortcuts, which need a window on screen. `STILL_TEST_HOLD=1` pauses that run on a cropped photo. `STILL_TEST_DIR` runs the checks on another drive, and `STILL_TEST_OTHER` adds moves to a second one.
 
 ## License
 

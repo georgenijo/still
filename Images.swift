@@ -33,7 +33,7 @@ struct Photo: @unchecked Sendable {
 
     /// Copies pixels into surfaces the GPU can use directly. A plain CGImage would be copied on the main thread
     /// when shown, about 33 ms for 24 megapixels. Smaller levels keep large photos smooth when scaled down.
-    private init?(surfaces image: CGImage) {
+    init?(surfaces image: CGImage) {
         let width = image.width, height = image.height
         var space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         if space.model != .rgb || CGColorSpaceUsesExtendedRange(space) || CGColorSpaceUsesITUR_2100TF(space) {
@@ -95,7 +95,7 @@ struct Photo: @unchecked Sendable {
         to.unlock(options: [], seed: nil)
         from.unlock(options: .readOnly, seed: nil)
     }
-    private static func surface(_ width: Int, _ height: Int, _ space: CGColorSpace) -> IOSurface? {
+    static func surface(_ width: Int, _ height: Int, _ space: CGColorSpace) -> IOSurface? {
         let surface = IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA])
         if let surface, let profile = space.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, profile) }
         return surface

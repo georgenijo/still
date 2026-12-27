@@ -9,7 +9,7 @@ func runTests(_ lib: Library) {
     let base = ProcessInfo.processInfo.environment["STILL_TEST_DIR"] ?? fm.currentDirectoryPath + "/build"
     let folder = URL(fileURLWithPath: base).appendingPathComponent("Samples")
     try? fm.removeItem(at: folder)
-    precondition(lib.marks.entries.isEmpty, "Old test marks")
+    precondition(lib.marks.entries.isEmpty && lib.edits.entries.isEmpty, "Old test marks or edits")
     let sub = folder.appendingPathComponent("Set")
     try! fm.createDirectory(at: sub, withIntermediateDirectories: true)
     for i in 1...26 {
@@ -178,6 +178,11 @@ func runTests(_ lib: Library) {
         precondition(names() == all && !lib.comparing)
         await checkSimilar(app, lib, folder, finish, settle, snapshot)
         precondition(names() == all && lib.filter == .all)
+        await settle()
+        checkDarkroom(window)
+        checkCrop()
+        await checkEditing(app, lib, folder, finish, settle, snapshot)
+        precondition(names() == all && !lib.editing && lib.edits.entries.isEmpty)
 
         // Real clicks and menu shortcuts. These need the window on screen: STILL_TEST_WINDOW=1.
         if StillApp.showsTests {
@@ -273,12 +278,72 @@ func runTests(_ lib: Library) {
         precondition(tiles.allSatisfy { abs(spot($0).x - spot(tiles[0]).x) < 0.001 && abs(spot($0).y - spot(tiles[0]).y) < 0.001 })
         lib.stopComparing(toGrid: false)
 
+        // Dragging a slider is one undo step. Dragging a corner of the crop frame changes just that corner.
+        @MainActor func drag(_ view: NSView, _ from: CGPoint, _ to: CGPoint) async {
+            precondition(NSApp.isActive && window.isKeyWindow, "Another app came to the front during the test. Try again.")
+            for step in 0...12 {
+                let t = CGFloat(max(0, min(10, step - 1))) / 10, type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 12 ? .leftMouseUp : .leftMouseDragged
+                NSApp.postEvent(NSEvent.mouseEvent(with: type, location: view.convert(CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        lib.select(3)
+        lib.toggleEditing()
+        await settle()
+        let undos = lib.undos.count, content = window.contentView!
+        // The first slider: its panel is 236 wide with 18 of padding, under a 54 point header.
+        let bar = CGPoint(x: content.bounds.width - 118, y: content.bounds.height - 54 - 81)
+        let flip = content.isFlipped
+        let knob = CGPoint(x: bar.x, y: flip ? content.bounds.height - bar.y : bar.y)
+        await drag(content, knob, CGPoint(x: knob.x + 60, y: knob.y))
+        precondition(lib.edit(lib.files[3]).exposure > 0.3 && lib.undos.count == undos + 1, "exposure \(lib.edit(lib.files[3]).exposure), undos \(lib.undos.count - undos)")
+        precondition(shortcut("z"))
+        await finish()
+        precondition(lib.edits.entries.isEmpty)
+        lib.beginCrop()
+        await settle()
+        let board = find(StageView.self, content)!, shape = lib.uncroppedSize!
+        let fit = min((board.bounds.width - 52) / shape.width, (board.bounds.height - 52) / shape.height)
+        let corner = CGPoint(x: board.bounds.midX + shape.width * fit / 2, y: board.bounds.midY + shape.height * fit / 2)
+        await drag(board, corner, CGPoint(x: corner.x - shape.width * fit / 4, y: corner.y - shape.height * fit / 2))
+        let cut = lib.draft!
+        precondition(abs(cut.minX) < 0.01 && abs(cut.maxX - 0.75) < 0.02 && abs(cut.minY - 0.5) < 0.02 && abs(cut.maxY - 1) < 0.01, "\(cut)")
+        // STILL_TEST_HOLD leaves a cropped, turned photo up for a moment, to look at on a real screen.
+        if ProcessInfo.processInfo.environment["STILL_TEST_HOLD"] != nil {
+            lib.endCrop(keep: true)
+            try? await Task.sleep(for: .seconds(6))
+            lib.rotate(1)
+            lib.adjust(\.saturation, -1)
+            try? await Task.sleep(for: .seconds(6))
+            lib.resetEdits()
+        }
+        lib.endCrop(keep: false)
+        precondition(lib.edits.entries.isEmpty)
+        // Time from a slider change to the finished frame.
+        var times = [Double]()
+        lib.slide(true)
+        for i in 1...60 {
+            let began = Date.now
+            lib.adjust(\.exposure, Float(i) / 100)
+            content.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            times.append(Date.now.timeIntervalSince(began) * 1000)
+            try? await Task.sleep(for: .milliseconds(8))
+        }
+        lib.slide(false)
+        lib.resetEdits()
+        lib.toggleEditing()
+        times.sort()
+        print(String(format: "Slider to frame: median %.1f ms, worst %.1f ms", times[30], times[59]))
+
         }
 
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -542,6 +607,259 @@ private func checkSimilar(_ app: StillApp, _ lib: Library, _ folder: URL, _ fini
     await search(.similar)
     lib.show(.all)
     if lib.grid { lib.toggleGrid() }
+}
+
+private func canvas(_ w: Int, _ h: Int, _ draw: (CGContext) -> Void) -> CGImage {
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    draw(ctx)
+    return ctx.makeImage()!
+}
+/// Colors at points given as shares from the top left.
+private func sample(_ image: CGImage, _ points: [CGPoint]) -> [[Int]] {
+    let w = image.width, h = image.height
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let p = ctx.data!.assumingMemoryBound(to: UInt8.self)
+    return points.map { point in
+        let i = (min(h - 1, Int(point.y * CGFloat(h))) * w + min(w - 1, Int(point.x * CGFloat(w)))) * 4
+        return (0..<3).map { Int(p[i + $0]) }
+    }
+}
+
+/// Turning, cropping and color, on screen and in the finished image.
+@MainActor
+private func checkDarkroom(_ window: NSWindow) {
+    // Sixteen patches, so every turn and crop looks different.
+    let patches = canvas(320, 240) { ctx in
+        for y in 0..<4 { for x in 0..<4 {
+            ctx.setFillColor(CGColor(srgbRed: CGFloat(x) / 3, green: CGFloat(y) / 3, blue: (x + y) % 2 == 0 ? 0.2 : 0.8, alpha: 1))
+            ctx.fill(CGRect(x: x * 80, y: y * 60, width: 80, height: 60))
+        } }
+    }
+    // The app's own photo view, so this sees exactly what the app draws.
+    let view = findAll(StageView.self, window.contentView!)[0]
+    let crop = CGRect(x: 0.25, y: 0, width: 0.75, height: 0.5)
+    for camera in 1...8 {
+        let path = "build/turned.png"
+        let out = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(out, patches, [kCGImagePropertyOrientation: camera] as CFDictionary)
+        CGImageDestinationFinalize(out)
+        let photo = Photo.full(path)!, upright = Photo.small(path, limit: 320)!
+        for turns in 0..<4 {
+            let edits = Edits(turns: turns, crop: crop)
+            // What it should look like: the upright picture turned by hand, then sampled inside the crop.
+            let points = [(0.2, 0.3), (0.5, 0.3), (0.85, 0.3), (0.2, 0.8), (0.5, 0.8), (0.85, 0.8)].map { CGPoint(x: $0.0, y: $0.1) }
+            let want = sample(upright, points.map { p in
+                var q = CGPoint(x: crop.minX + p.x * crop.width, y: crop.minY + p.y * crop.height)
+                for _ in 0..<turns { q = CGPoint(x: q.y, y: 1 - q.x) }
+                return q
+            })
+            let done = Darkroom.shared!.finish(photo.levels[0] as! IOSurface, edits, Darkroom.geometry(photo.width, photo.height, photo.orientation, edits))!
+            func close(_ got: [[Int]], _ slack: Int) -> Bool { zip(got, want).allSatisfy { zip($0, $1).allSatisfy { abs($0 - $1) <= slack } } }
+            precondition(close(sample(done, points), 3), "finished, camera \(camera), turns \(turns)")
+            precondition(edits.size(photo) == CGSize(width: done.width, height: done.height))
+            view.show(photo, id: "\(camera) \(turns)", zoom: 1, edits: edits)
+            let content = window.contentView!, frame = view.convert(view.bounds, to: content), all = content.bounds.size
+            let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds)!
+            content.cacheDisplay(in: content.bounds, to: rep)
+            let size = edits.size(photo), scale = min(frame.width / size.width, frame.height / size.height), w = size.width * scale, h = size.height * scale
+            let left = frame.midX - w / 2, top = (content.isFlipped ? frame.midY : all.height - frame.midY) - h / 2
+            let seen = sample(rep.cgImage!, points.map { CGPoint(x: (left + $0.x * w) / all.width, y: (top + $0.y * h) / all.height) })
+            precondition(close(seen, 12), "on screen, camera \(camera), turns \(turns): \(seen) not \(want)")
+        }
+    }
+    // Four quarter turns come back to the start.
+    var spun = Edits(crop: crop)
+    for _ in 0..<4 { spun.turn(1) }
+    precondition(spun == Edits(crop: crop))
+    spun.turn(-1); spun.turn(1)
+    precondition(spun.turns == 0 && abs(spun.crop.minX - crop.minX) < 0.0001 && abs(spun.crop.minY - crop.minY) < 0.0001)
+
+    // Tone, on a gray ramp and a few colors.
+    let ramp = canvas(256, 8) { ctx in
+        for x in 0..<256 { ctx.setFillColor(CGColor(srgbRed: CGFloat(x) / 255, green: CGFloat(x) / 255, blue: CGFloat(x) / 255, alpha: 1)); ctx.fill(CGRect(x: x, y: 0, width: 1, height: 8)) }
+    }
+    let across = (0..<256).map { CGPoint(x: (CGFloat($0) + 0.5) / 256, y: 0.5) }
+    func develop(_ image: CGImage, _ change: (inout Edits) -> Void) -> CGImage {
+        var edits = Edits()
+        change(&edits)
+        let surface = Photo(surfaces: image)!.levels[0] as! IOSurface, out = Photo.surface(surface.width, surface.height, surface.colorSpace!)!
+        precondition(Darkroom.shared!.develop(surface, into: out, edits))
+        return CGImage.read(out)
+    }
+    let plain = sample(ramp, across), same = sample(develop(ramp) { _ in }, across)
+    precondition(zip(plain, same).allSatisfy { abs($0[0] - $1[0]) <= 1 })
+    let parts: [(String, WritableKeyPath<Edits, Float>)] = [("exposure", \.exposure), ("contrast", \.contrast), ("highlights", \.highlights), ("shadows", \.shadows)]
+    for (name, part) in parts {
+        for amount: Float in [-1, -0.5, 0.5, 1] {
+            let got = sample(develop(ramp) { $0[keyPath: part] = amount }, across)
+            // Never reverses tones, and gray stays gray.
+            precondition(zip(got, got.dropFirst()).allSatisfy { $1[0] >= $0[0] - 1 }, "\(name) \(amount) reverses tones")
+            precondition(got.allSatisfy { abs($0[0] - $0[1]) <= 1 && abs($0[1] - $0[2]) <= 1 }, "\(name) \(amount) tints gray")
+            if name != "contrast" {
+                let change = got.map { $0[0] }.reduce(0, +) - plain.map { $0[0] }.reduce(0, +)
+                precondition(amount > 0 ? change > 500 : change < -500, "\(name) \(amount) changed \(change)")
+            }
+        }
+    }
+    let shadows = sample(develop(ramp) { $0.shadows = 1 }, across), highlights = sample(develop(ramp) { $0.highlights = -1 }, across)
+    precondition(shadows[50][0] > 75 && abs(shadows[230][0] - 230) < 4 && highlights[210][0] < 190 && abs(highlights[25][0] - 25) < 4)
+    let warm = sample(develop(ramp) { $0.warmth = 1 }, across)[128], cool = sample(develop(ramp) { $0.warmth = -1 }, across)[128]
+    precondition(warm[0] > 130 && warm[2] < 115 && cool[0] < 125 && cool[2] > 140, "\(warm) \(cool)")
+    let color = canvas(8, 8) { $0.setFillColor(CGColor(srgbRed: 0.8, green: 0.4, blue: 0.2, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+    let middle = [CGPoint(x: 0.5, y: 0.5)]
+    let gray = sample(develop(color) { $0.saturation = -1 }, middle)[0], vivid = sample(develop(color) { $0.saturation = 1 }, middle)[0]
+    precondition(gray.max()! - gray.min()! <= 1 && vivid[0] - vivid[2] > 200)
+}
+
+private func checkCrop() {
+    var state: UInt64 = 7
+    func random(_ low: CGFloat, _ high: CGFloat) -> CGFloat { state = state &* 6364136223846793005 &+ 1442695040888963407; return low + (high - low) * CGFloat(state >> 33) / CGFloat(1 << 31) }
+    for n in 0..<4000 {
+        let ratio: CGFloat? = n % 2 == 0 ? nil : random(0.3, 3)
+        var start = CGRect(x: random(0, 0.4), y: random(0, 0.4), width: random(0.1, 0.6), height: random(0.1, 0.6))
+        if let ratio { start = Crop.largest(ratio).applying(CGAffineTransform(scaleX: 0.7, y: 0.7)) }
+        let x = Int(random(0, 2.999)) - 1, y = Int(random(0, 2.999)) - 1
+        let got = Crop.drag(start, x: x, y: y, by: CGSize(width: random(-1.5, 1.5), height: random(-1.5, 1.5)), ratio: ratio)
+        precondition(got.minX > -0.0001 && got.minY > -0.0001 && got.maxX < 1.0001 && got.maxY < 1.0001 && got.width > 0.01 && got.height > 0.01, "\(start) \(x) \(y) \(got)")
+        if let ratio { precondition(abs(got.width / got.height - ratio) < 0.001) }
+        if x > 0 { precondition(abs(got.minX - start.minX) < 0.0001) }
+        if y < 0 { precondition(abs(got.maxY - start.maxY) < 0.0001) }
+    }
+}
+
+@MainActor
+private func checkEditing(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish: @MainActor () async -> Void,
+                          _ settle: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    let fm = FileManager.default, dir = folder.appendingPathComponent("Edit"), exports = dir.appendingPathComponent("Exports")
+    try! fm.createDirectory(at: exports, withIntermediateDirectories: true)
+    // A portrait photo the way cameras store it: sideways, with a note to turn it.
+    let scene = try! Data(contentsOf: folder.appendingPathComponent("Frame 7.jpg"))
+    let image = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(scene as CFData, nil)!, 0, nil)!
+    let shot = dir.appendingPathComponent("1.jpg")
+    let out = CGImageDestinationCreateWithURL(shot as CFURL, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(out, image, [kCGImagePropertyOrientation: 6, kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2024:05:06 07:08:09"],
+        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "Test Camera"], kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 12.5, kCGImagePropertyGPSLatitudeRef: "N"]] as CFDictionary)
+    CGImageDestinationFinalize(out)
+    for i in 2...4 { try! fm.copyItem(at: folder.appendingPathComponent("Frame \(i * 3).jpg"), to: dir.appendingPathComponent("\(i).jpg")) }
+    let original = try! Data(contentsOf: shot)
+    @MainActor func press(_ code: UInt16, _ text: String = "") { precondition(app.handle(code, text)) }
+    app.window.setContentSize(NSSize(width: 1200, height: 760))
+    lib.open(dir)
+    await settle()
+    lib.undos = []
+    press(0, "e")
+    precondition(lib.editing && lib.current?.name == "1.jpg" && lib.photo?.orientation == 6)
+
+    // A whole drag is one step to undo. Tiny values snap to zero.
+    lib.slide(true)
+    for i in 1...20 { lib.adjust(\.exposure, Float(i) / 40) }
+    lib.slide(false)
+    precondition(lib.edit(lib.files[0]).exposure == 0.5 && lib.undos.count == 1)
+    lib.slide(true); lib.adjust(\.warmth, 0.4); lib.slide(false)
+    precondition(lib.undos.count == 2)
+    lib.undo()
+    await finish()
+    precondition(lib.edit(lib.files[0]) == Edits(exposure: 0.5))
+    lib.adjust(\.exposure, 0.01)
+    precondition(lib.edits[lib.files[0]] == nil)
+    lib.undo()
+    await finish()
+    precondition(lib.edit(lib.files[0]).exposure == 0.5)
+    lib.adjust(\.saturation, 0.5)
+    lib.adjust(\.shadows, 0.6)
+    await settle()
+    snapshot("edit")
+
+    // Cropping: nothing changes until it is accepted, and moving away drops it.
+    press(0, "k")
+    lib.reshape(.square)
+    let square = lib.draft!, shape = lib.uncroppedSize!
+    precondition(shape.height > shape.width && abs(square.width * shape.width - square.height * shape.height) < 0.5)
+    await settle()
+    snapshot("crop")
+    press(53)
+    precondition(lib.draft == nil && lib.editing && lib.edit(lib.files[0]).crop == Edits.whole)
+    press(0, "k")
+    press(124)
+    precondition(lib.draft == nil && lib.index == 1 && lib.edits[lib.files[0]]?.crop == Edits.whole)
+    press(123)
+    press(0, "k")
+    lib.draft = CGRect(x: 0, y: 0, width: 0.5, height: 0.25)
+    press(0, "]")
+    precondition(lib.draft == CGRect(x: 0.75, y: 0, width: 0.25, height: 0.5))
+    press(36)
+    precondition(lib.draft == nil && lib.edit(lib.files[0]).turns == 1 && lib.edit(lib.files[0]).crop == CGRect(x: 0.75, y: 0, width: 0.25, height: 0.5))
+    let final = lib.edit(lib.files[0])
+    await settle()
+    snapshot("edited")
+
+    // Copying a look leaves each photo's own crop and rotation.
+    lib.copyEdits()
+    lib.toggleGrid()
+    lib.setSelection([1, 2], focus: 1)
+    press(0, "[")
+    lib.pasteEdits()
+    precondition(lib.edit(lib.files[1]).exposure == 0.5 && lib.edit(lib.files[2]).turns == 3 && lib.edit(lib.files[2]).crop == Edits.whole && lib.edits[lib.files[3]] == nil)
+    await settle()
+    snapshot("edited-grid")
+    lib.undo()
+    lib.undo()
+    await finish()
+    precondition(lib.edits[lib.files[1]] == nil && lib.edits[lib.files[2]] == nil && lib.edit(lib.files[0]) == final)
+
+    // Edits survive a restart and follow a rename. The file never changes.
+    lib.edits.flush()
+    precondition(EditStore.standard().entries == lib.edits.entries && lib.edits.entries.count == 1)
+    lib.rename(lib.files[0], to: "0")
+    await finish()
+    precondition(lib.edit(lib.files[0]) == final && lib.files[0].name == "0.jpg")
+    lib.undo()
+    await finish()
+    precondition(lib.edit(lib.files[0]) == final && (try! Data(contentsOf: shot)) == original)
+
+    // Export: a new file, never over an old one, with the camera's details and upright pixels.
+    lib.export([lib.files[0], lib.files[3]], to: exports.path, as: .jpeg)
+    await finish()
+    lib.export([lib.files[0]], to: exports.path, as: .jpeg)
+    lib.export([lib.files[0]], to: exports.path, as: .png)
+    lib.export([lib.files[0]], to: exports.path, as: .heic)
+    await finish()
+    let made = try! fm.contentsOfDirectory(atPath: exports.path).sorted()
+    precondition(made == ["1 edited 2.jpg", "1 edited.heic", "1 edited.jpg", "1 edited.png", "4.jpg"], "\(made) \(String(describing: lib.toast))")
+    precondition(lib.all.count == 9 && lib.toast?.problem == false)
+    let photo = Photo.full(shot.path)!
+    let want = Darkroom.shared!.finish(photo.levels[0] as! IOSurface, final, Darkroom.geometry(photo.width, photo.height, photo.orientation, final))!
+    let points = [(0.1, 0.1), (0.5, 0.5), (0.9, 0.2), (0.3, 0.9)].map { CGPoint(x: $0.0, y: $0.1) }
+    for name in made where name != "4.jpg" {
+        let src = CGImageSourceCreateWithURL(exports.appendingPathComponent(name) as CFURL, nil)!
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any], got = CGImageSourceCreateImageAtIndex(src, 0, nil)!
+        // 864 by 648 stored sideways, turned upright and once more, keeping a quarter of the width and half the height.
+        precondition(got.width == want.width && got.height == want.height && want.width == 216 && want.height == 324, "\(name) \(got.width) \(got.height)")
+        precondition((props[kCGImagePropertyOrientation] as? Int ?? 1) == 1, name)
+        precondition(zip(sample(got, points), sample(want, points)).allSatisfy { zip($0, $1).allSatisfy { abs($0 - $1) < 14 } }, name)
+        precondition((props[kCGImagePropertyExifDictionary] as? [CFString: Any])?[kCGImagePropertyExifDateTimeOriginal] as? String == "2024:05:06 07:08:09", name)
+        precondition((props[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel] as? String == "Test Camera", name)
+        precondition((props[kCGImagePropertyGPSDictionary] as? [CFString: Any])?[kCGImagePropertyGPSLatitude] as? Double == 12.5, name)
+    }
+    precondition((try! Data(contentsOf: shot)) == original)
+    // Unreadable photos and folders say so and leave nothing behind.
+    try! Data("not a photo".utf8).write(to: dir.appendingPathComponent("5.jpg"))
+    lib.export([Item(file: dir.path + "/5.jpg", root: dir.path)!], to: exports.path, as: .jpeg)
+    await finish()
+    precondition(lib.toast?.problem == true)
+    lib.export([lib.files[0]], to: dir.path + "/missing", as: .jpeg)
+    await finish()
+    precondition(lib.toast?.problem == true && (try! fm.contentsOfDirectory(atPath: exports.path)).count == 5)
+
+    if lib.grid { lib.toggleGrid() }
+    if lib.editing { lib.toggleEditing() }
+    for path in lib.edits.entries.keys { lib.edits.restore(nil, path) }
+    lib.edits.flush()
+    lib.undos = []
+    try! fm.removeItem(at: dir)
+    lib.open(folder)
+    await settle()
 }
 
 private func checkSorting() {

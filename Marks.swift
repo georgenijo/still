@@ -20,16 +20,29 @@ enum Filter: String, CaseIterable, Sendable {
     }
 }
 
-/// Picks and rejects, kept on this Mac so nothing is written to cards or drives.
+/// What Still remembers about photos, kept on this Mac so nothing is written to cards or drives.
 @MainActor
-final class MarkStore {
-    struct Entry: Codable, Sendable, Equatable { let mark: Mark; let date: Double; let size: Int }
+final class Ledger<Value: Codable & Sendable & Equatable> {
+    struct Entry: Codable, Sendable, Equatable {
+        let value: Value
+        let date: Double
+        let size: Int
+        // Marks came first, and their saved files use this name.
+        private enum CodingKeys: String, CodingKey { case value = "mark", date, size }
+    }
     /// By path. The date and size must also match, so a new card's photo never inherits an old one's mark.
     private(set) var entries = [String: Entry]()
     private let file: URL
     private var save: DispatchWorkItem?
-    private let queue = DispatchQueue(label: "marks", qos: .utility)
+    private let queue = DispatchQueue(label: "ledger", qos: .utility)
 
+    static var folder: URL {
+        #if TESTING
+        URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build")
+        #else
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("local.still.viewer")
+        #endif
+    }
     init(_ file: URL) {
         self.file = file
         guard let data = try? Data(contentsOf: file) else { return }
@@ -40,20 +53,12 @@ final class MarkStore {
             try? FileManager.default.moveItem(at: file, to: aside)
         }
     }
-    static func standard() -> MarkStore {
-        #if TESTING
-        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build")
-        #else
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("local.still.viewer")
-        #endif
-        return MarkStore(folder.appendingPathComponent("marks.json"))
-    }
 
-    subscript(_ item: Item) -> Mark? {
+    subscript(_ item: Item) -> Value? {
         guard let entry = entries[item.path], entry.date == item.date, entry.size == item.size else { return nil }
-        return entry.mark
+        return entry.value
     }
-    func set(_ mark: Mark?, _ item: Item) { restore(mark.map { Entry(mark: $0, date: item.date, size: item.size) }, item.path) }
+    func set(_ value: Value?, _ item: Item) { restore(value.map { Entry(value: $0, date: item.date, size: item.size) }, item.path) }
     func restore(_ entry: Entry?, _ path: String) {
         entries[path] = entry
         changed()
@@ -63,7 +68,7 @@ final class MarkStore {
         for move in moves {
             guard let entry = entries[move.from], let new = Item(file: move.to, root: ""), new.size == entry.size else { continue }
             entries[move.from] = nil
-            entries[move.to] = Entry(mark: entry.mark, date: new.date, size: new.size)
+            entries[move.to] = Entry(value: entry.value, date: new.date, size: new.size)
             changed()
         }
     }
@@ -90,7 +95,16 @@ final class MarkStore {
     }
 }
 
+typealias MarkStore = Ledger<Mark>
+extension Ledger where Value == Mark { static func standard() -> MarkStore { MarkStore(folder.appendingPathComponent("marks.json")) } }
+
 extension Library {
+    /// Marks and edits follow photos that Still moved or renamed.
+    func carry(_ moves: [Move]) {
+        marks.carry(moves)
+        edits.carry(moves)
+    }
+
     func count(_ filter: Filter) -> Int? {
         switch filter {
         case .all: return all.count

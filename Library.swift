@@ -149,6 +149,21 @@ final class Library: ObservableObject {
     private(set) var picks = 0
     private(set) var rejects = 0
     let marks = MarkStore.standard()
+
+    // Editing, see Editing.swift.
+    let edits = EditStore.standard()
+    /// Changes with every edit, so views can redraw.
+    @Published var editVersion = 0
+    @Published var editing = false
+    /// The crop being chosen, or nil when not cropping.
+    @Published var draft: CGRect?
+    @Published var shape = Shape.free
+    /// Shows the photo without its adjustments while true.
+    @Published var peeking = false
+    var sliding = false
+    var slideSaved = false
+    var copiedEdits: Edits?
+    let finishedThumbs = { let cache = NSCache<NSString, CGImage>(); cache.totalCostLimit = 128 << 20; return cache }()
     @Published private(set) var index = 0
     /// Grid selection, as positions in `files`.
     @Published private(set) var selected = IndexSet()
@@ -433,7 +448,7 @@ final class Library: ObservableObject {
 
     /// Displays the current photo, keeping zoom if it is already on screen.
     private func show(direction: Int = 1) {
-        if comparing { return showTiles() }
+        if comparing { draft = nil; return showTiles() }
         if !tiles.isEmpty { tiles = [:] }
         guard let item = current else {
             shown = nil; photo = nil; failed = false; zoom = 1
@@ -442,7 +457,7 @@ final class Library: ObservableObject {
             return
         }
         if shown == item.id && photo?.preview == false { return }
-        if shown != item.id { zoom = 1 }
+        if shown != item.id { zoom = 1; draft = nil; if peeking { peeking = false } }
         shown = item.id
         failed = false
         let old = tickets
@@ -586,12 +601,13 @@ final class Library: ObservableObject {
     }
 
     func setZoom(_ z: CGFloat) {
-        guard current != nil else { return }
+        guard current != nil, draft == nil else { return }
         if grid { openSelected() }
         zoom = max(1, min(z, 8))
     }
     func toggleGrid() {
         guard current != nil else { return }
+        draft = nil
         if comparing { stopComparing(toGrid: true) } else if grid { openSelected() } else { selected = [index]; anchor = index; grid = true }
     }
     func reveal(_ chosen: [Item]? = nil) {

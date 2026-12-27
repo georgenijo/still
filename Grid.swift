@@ -125,13 +125,15 @@ final class Cell: NSCollectionViewItem {
     }
     override var isSelected: Bool { didSet { ring.isHidden = !isSelected; view.setAccessibilitySelected(isSelected) } }
 
-    func show(_ item: Item, _ mark: Mark?, _ loader: Loader) {
+    private(set) var edits = Edits.none
+    func show(_ item: Item, _ mark: Mark?, _ edits: Edits, _ loader: Loader, finish: @escaping (Photo) -> Any) {
         loader.cancel(ticket)
         self.loader = loader
         view.toolTip = item.name
         self.mark = mark
+        self.edits = edits
         picture.contents = nil
-        ticket = loader.load(item) { [weak self] photo in self?.picture.contents = photo?.levels[0] }
+        ticket = loader.load(item) { [weak self] photo in self?.picture.contents = photo.map(finish) }
     }
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -205,6 +207,7 @@ struct Thumbs: NSViewRepresentable {
         let layout: UniformLayout
         private var version = -1
         private var marks = -1
+        private var edits = -1
         private var index = -1
         private var width = 0.0
         private var size = CGSize.zero
@@ -262,6 +265,13 @@ struct Thumbs: NSViewRepresentable {
                     (view.item(at: path) as? Cell)?.mark = lib.marks[lib.files[path.item]]
                 }
             }
+            if edits != lib.editVersion && !lib.sliding {
+                edits = lib.editVersion
+                for path in view.indexPathsForVisibleItems() where lib.files.indices.contains(path.item) {
+                    let item = lib.files[path.item]
+                    if let cell = view.item(at: path) as? Cell, cell.edits != lib.edit(item) { show(item, in: cell) }
+                }
+            }
             let want = strip ? (lib.files.isEmpty ? [] : IndexSet(integer: lib.index)) : lib.selected
             if view.selectionIndexes != want || place { view.selectionIndexes = want }
             if index != lib.index || place {
@@ -313,8 +323,11 @@ struct Thumbs: NSViewRepresentable {
         func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { lib.files.count }
         func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
             let cell = view.makeItem(withIdentifier: Cell.id, for: path) as! Cell
-            if lib.files.indices.contains(path.item) { let item = lib.files[path.item]; cell.show(item, lib.marks[item], lib.thumbs); cell.shaded = !strip && lib.shaded.contains(item.path) }
+            if lib.files.indices.contains(path.item) { let item = lib.files[path.item]; show(item, in: cell); cell.shaded = !strip && lib.shaded.contains(item.path) }
             return cell
+        }
+        private func show(_ item: Item, in cell: Cell) {
+            cell.show(item, lib.marks[item], lib.edit(item), lib.thumbs) { [lib] in lib.finished($0, item) }
         }
         func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
             let focus = paths.map(\.item).max()
