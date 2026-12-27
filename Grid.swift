@@ -67,6 +67,9 @@ final class Cell: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("cell")
     private let picture = CALayer()
     private let ring = CALayer()
+    private let shade = CALayer()
+    /// Set for every other group of similar photos.
+    var shaded = false { didSet { shade.isHidden = !shaded } }
     private var ticket: Loader.Ticket?
     private weak var loader: Loader?
     var strip = false
@@ -100,6 +103,10 @@ final class Cell: NSCollectionViewItem {
         ring.borderWidth = 2
         ring.borderColor = NSColor(honey).cgColor
         ring.isHidden = true
+        shade.actions = still
+        shade.isHidden = true
+        shade.backgroundColor = NSColor(white: 1, alpha: 0.13).cgColor
+        holder.layer!.addSublayer(shade)
         holder.layer!.addSublayer(picture)
         holder.layer!.addSublayer(ring)
         badge.actions = still
@@ -109,6 +116,7 @@ final class Cell: NSCollectionViewItem {
         holder.arrange = { [weak self, weak holder] in
             guard let self, let holder else { return }
             picture.frame = holder.bounds
+            shade.frame = holder.bounds.insetBy(dx: -6.5, dy: -6.5)
             ring.frame = holder.bounds.insetBy(dx: -4, dy: -4)
             let size: CGFloat = holder.bounds.width > 100 ? 24 : 17
             badge.frame = CGRect(x: holder.bounds.maxX - size - 4, y: 4, width: size, height: size)
@@ -305,7 +313,7 @@ struct Thumbs: NSViewRepresentable {
         func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { lib.files.count }
         func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
             let cell = view.makeItem(withIdentifier: Cell.id, for: path) as! Cell
-            if lib.files.indices.contains(path.item) { let item = lib.files[path.item]; cell.show(item, lib.marks[item], lib.thumbs) }
+            if lib.files.indices.contains(path.item) { let item = lib.files[path.item]; cell.show(item, lib.marks[item], lib.thumbs); cell.shaded = !strip && lib.shaded.contains(item.path) }
             return cell
         }
         func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {

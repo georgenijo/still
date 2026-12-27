@@ -187,6 +187,21 @@ final class Library: ObservableObject {
     private var gone = Set<String>()
     private var fresh = [String: Item]()
 
+    // Similar and blurry photos, see Similar.swift.
+    @Published var analysis: Progress?
+    var analysisTask: Task<Void, Never>?
+    /// By item, for every photo looked at so far.
+    var looks = [String: Look]()
+    var unseen = Set<String>()
+    var cameFrom: String?
+    /// By path, so they last while photos are marked, moved and restored.
+    private(set) var groups = [String: Int]()
+    private(set) var sharpest = Set<String>()
+    private(set) var blurry = Set<String>()
+    /// Photos in every other group, to tell neighboring groups apart.
+    private(set) var shaded = Set<String>()
+    private(set) var groupCount = 0
+
     // File actions, see Files.swift.
     var pending: Task<Void, Never>?
     var undos = [Undo]()
@@ -239,6 +254,10 @@ final class Library: ObservableObject {
             comparing = false
             steps += 1
             filter = .all
+            stopAnalysis()
+            groups = [:]
+            sharpest = []
+            blurry = []
             replace([], showing: nil)
         }
         #if !TESTING
@@ -277,10 +296,53 @@ final class Library: ObservableObject {
         guard new != filter else { return }
         // If the current photo is hidden, land on the next one that isn't.
         let place = current.flatMap { item in all.firstIndex { $0.path == item.path } } ?? 0
-        let near = all.prefix(place).count { new.shows(marks[$0]) }
         filter = new
+        let near = all.prefix(place).count(where: passes)
         steps += 1
+        cameFrom = current?.path ?? cameFrom
+        stopAnalysis()
         replace(all, showing: current?.path, near: near, selecting: grid ? chosen : [])
+        if new.searches { analyze() }
+    }
+    func passes(_ item: Item) -> Bool {
+        switch filter {
+        case .all: return true
+        case .similar: return groups[item.path] != nil
+        case .blurry: return blurry.contains(item.path)
+        default: return filter.shows(marks[item])
+        }
+    }
+    /// The photos the filter lets through, with similar ones side by side.
+    private func filtered(_ list: [Item]) -> [Item] {
+        shaded = []
+        groupCount = 0
+        guard filter == .similar else { return filter == .all ? list : list.filter(passes) }
+        var order = [Int](), sets = [Int: [Item]]()
+        for item in list {
+            guard let group = groups[item.path] else { continue }
+            if sets[group] == nil { order.append(group) }
+            sets[group, default: []].append(item)
+        }
+        // One left on its own no longer has anything to be similar to.
+        let kept = order.compactMap { sets[$0] }.filter { $0.count > 1 }
+        groupCount = kept.count
+        for (n, items) in kept.enumerated() where n % 2 == 1 { shaded.formUnion(items.map(\.path)) }
+        return kept.flatMap { $0 }
+    }
+    private func stopAnalysis() {
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysis = nil
+    }
+    func settle(groups: [String: Int], sharpest: Set<String>, blurry: Set<String>, showing path: String?) {
+        analysis = nil
+        analysisTask = nil
+        self.groups = groups
+        self.sharpest = sharpest
+        self.blurry = blurry
+        steps += 1
+        replace(all, showing: path)
+        if !files.isEmpty && !grid { toggleGrid() }
     }
     func refreshMarks() {
         steps += 1
@@ -310,7 +372,7 @@ final class Library: ObservableObject {
     private func replace(_ list: [Item], showing path: String?, near: Int? = nil, selecting: Set<String> = []) {
         all = list
         countMarks()
-        files = filter == .all ? list : list.filter { filter.shows(marks[$0]) }
+        files = filtered(list)
         version += 1
         index = path.flatMap { path in files.firstIndex { $0.path == path } } ?? max(0, min(near ?? index, files.count - 1))
         selected = selecting.isEmpty ? [] : IndexSet(files.indices.filter { selecting.contains(files[$0].path) })
@@ -345,7 +407,7 @@ final class Library: ObservableObject {
         for item in new { fresh[item.path] = item }
         guard !new.isEmpty else { return }
         let list = order.sorted(all + new), added = Set(new.map(\.path))
-        let first = focus ? list.first { added.contains($0.path) && filter.shows(marks[$0]) }?.path : nil
+        let first = focus ? list.first { added.contains($0.path) && passes($0) }?.path : nil
         replace(list, showing: first ?? current?.path, selecting: first == nil ? chosen : comparing && chosen.count + added.count <= Library.mostCompared ? chosen.union(added) : added)
     }
     /// Follows renamed files, keeping the same photos shown and selected.
@@ -356,6 +418,11 @@ final class Library: ObservableObject {
         gone.subtract(arrived)
         names.keys.forEach { fresh[$0] = nil }
         for item in new { fresh[item.path] = item }
+        for (old, new) in names {
+            if let group = groups.removeValue(forKey: old) { groups[new] = group }
+            if sharpest.remove(old) != nil { sharpest.insert(new) }
+            if blurry.remove(old) != nil { blurry.insert(new) }
+        }
         guard !new.isEmpty else { return }
         let shown = current.map { names[$0.path] ?? $0.path }, keep = Set(chosen.map { names[$0] ?? $0 })
         let list = order.sorted(all.filter { names[$0.path] == nil && !arrived.contains($0.path) } + new)

@@ -21,9 +21,18 @@ extension Library {
     func compare() {
         if comparing { return stopComparing() }
         guard files.count > 1, current != nil else { return }
-        let set = grid && selected.count > 1 ? selected : [index, index + 1 < files.count ? index + 1 : index - 1]
+        let set = grid && selected.count > 1 ? selected : alike ?? [index, index + 1 < files.count ? index + 1 : index - 1]
         guard set.count <= Library.mostCompared else { return say("Select up to \(Library.mostCompared) photos to compare.") }
         beginComparing(set)
+    }
+    /// While showing similar photos, the group this one belongs to, or the part of it around this one.
+    private var alike: IndexSet? {
+        guard filter == .similar, let group = groups[files[index].path] else { return nil }
+        var from = index, to = index
+        while from > 0 && groups[files[from - 1].path] == group { from -= 1 }
+        while to + 1 < files.count && groups[files[to + 1].path] == group { to += 1 }
+        let first = max(from, min(index - 1, to - Library.mostCompared + 1))
+        return to > from ? IndexSet(first...min(to, first + Library.mostCompared - 1)) : nil
     }
 }
 
@@ -78,7 +87,7 @@ struct ComparedPhoto: View {
                 if over || focused || mark == .pick { Flag(mark: .pick, on: mark == .pick) { act(.pick) } }
                 if over || focused || mark == .reject { Flag(mark: .reject, on: mark == .reject) { act(.reject) } }
                 Spacer(minLength: 0)
-                Text(item.name).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Text(lib.filter == .similar && lib.sharpest.contains(item.path) ? "\(item.name)  ·  Sharpest" : item.name).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
                     .padding(.horizontal, 10).padding(.vertical, 6).background(.black.opacity(0.6), in: Capsule()).allowsHitTesting(false)
             }.padding(12)
         }
