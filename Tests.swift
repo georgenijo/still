@@ -9,6 +9,7 @@ func runTests(_ lib: Library) {
     let base = ProcessInfo.processInfo.environment["STILL_TEST_DIR"] ?? fm.currentDirectoryPath + "/build"
     let folder = URL(fileURLWithPath: base).appendingPathComponent("Samples")
     try? fm.removeItem(at: folder)
+    precondition(lib.marks.entries.isEmpty, "Old test marks")
     let sub = folder.appendingPathComponent("Set")
     try! fm.createDirectory(at: sub, withIntermediateDirectories: true)
     for i in 1...26 {
@@ -171,6 +172,8 @@ func runTests(_ lib: Library) {
         lib.open(folder)
         await settle()
         precondition(names() == all && !lib.failed)
+        await checkMarks(app, lib, folder, finish, settle, snapshot)
+        precondition(names() == all && lib.filter == .all)
 
         // Real clicks and menu shortcuts. These need the window on screen: STILL_TEST_WINDOW=1.
         if StillApp.showsTests {
@@ -233,7 +236,7 @@ func runTests(_ lib: Library) {
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -487,4 +490,109 @@ private func checkDecoding() {
             let cut = Photo.full(file.path); precondition(cut?.damaged ?? true, "truncated file not noticed")
         }
     }
+}
+
+@MainActor
+private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish: @MainActor () async -> Void,
+                        _ settle: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    @MainActor func press(_ key: String) { precondition(app.handle(0, key)) }
+    func mark(_ name: String) -> Mark? { MainActor.assumeIsolated { lib.marks[lib.all.first { $0.name == name }!] } }
+    let total = lib.all.count
+    // Marking moves on, repeating a mark clears it, and undo steps back.
+    lib.select(0)
+    press("p"); press("x"); press("x"); press("p")
+    precondition(lib.index == 4 && lib.picks == 2 && lib.rejects == 2 && mark("Frame 1.jpg") == .pick && mark("Frame 2.jpg") == .reject)
+    lib.undo()
+    await finish()
+    precondition(lib.index == 3 && lib.picks == 1 && mark("Frame 4.jpg") == nil)
+    lib.select(0)
+    press("p")
+    precondition(lib.index == 0 && lib.picks == 0)
+    press("p")
+    precondition(lib.index == 1 && lib.picks == 1)
+    lib.select(total - 1)
+    press("p")
+    precondition(lib.index == total - 1 && lib.picks == 2)
+    press("u")
+    precondition(lib.picks == 1)
+    // A held key marks once.
+    let held = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: app.window.windowNumber, context: nil,
+                                characters: "x", charactersIgnoringModifiers: "x", isARepeat: true, keyCode: 7)!
+    precondition(app.key(held) && lib.rejects == 2)
+    lib.select(1)
+    await settle()
+    snapshot("marked")
+
+    // Filters: a photo that stops matching leaves, and the next takes its place.
+    lib.show(.unmarked)
+    precondition(lib.files.count == total - 3 && lib.current?.name == "Frame 4.jpg")
+    press("x")
+    precondition(lib.current?.name == "Frame 5.jpg" && lib.rejects == 3)
+    lib.show(.picks)
+    precondition(lib.files.map(\.name) == ["Frame 1.jpg"])
+    press("u")
+    precondition(lib.files.isEmpty && lib.all.count == total && lib.targets.isEmpty)
+    lib.trash()
+    press("x")
+    lib.step(1)
+    await finish()
+    precondition(lib.all.count == total && lib.rejects == 3)
+    lib.undo()
+    await finish()
+    precondition(lib.current?.name == "Frame 1.jpg" && lib.picks == 1)
+    lib.show(.all)
+    // Several from the grid.
+    lib.toggleGrid()
+    lib.setSelection([6, 7, 8], focus: 8)
+    press("p")
+    precondition(lib.grid && lib.picks == 4 && lib.selected == [6, 7, 8])
+    await settle()
+    snapshot("marked-grid")
+    lib.undo()
+    await finish()
+    precondition(lib.picks == 1 && lib.selected == [6, 7, 8])
+
+    // Marks follow a rename and a trip to the Trash, and survive a restart.
+    lib.openSelected()
+    lib.rename(lib.all.first { $0.name == "Frame 1.jpg" }!, to: "Best")
+    await finish()
+    precondition(mark("Best.jpg") == .pick && lib.picks == 1)
+    lib.undo()
+    await finish()
+    precondition(mark("Frame 1.jpg") == .pick)
+    lib.show(.rejects)
+    await settle()
+    snapshot("rejects")
+    lib.trashRejects(ask: false)
+    await finish()
+    precondition(lib.all.count == total - 3 && lib.rejects == 0 && lib.files.isEmpty && lib.picks == 1)
+    lib.undo()
+    await finish()
+    precondition(lib.all.count == total && lib.rejects == 3 && lib.files.count == 3)
+    lib.marks.flush()
+    let saved = MarkStore.standard()
+    precondition(saved.entries == lib.marks.entries && saved.entries.count >= 4)
+    // A different photo with the same path doesn't inherit a mark.
+    let item = lib.files[0]
+    let data = try! Data(contentsOf: item.url)
+    let date = try! FileManager.default.attributesOfItem(atPath: item.path)[.modificationDate]!
+    try! (data + Data([0])).write(to: item.url)
+    lib.show(.all)
+    lib.open(folder)
+    await settle()
+    precondition(mark(item.name) == nil && lib.rejects == 2)
+    try! data.write(to: item.url)
+    try! FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: item.path)
+    for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
+    lib.marks.flush()
+    // A damaged file is set aside, not overwritten.
+    let bad = URL(fileURLWithPath: "build/marks-test.json")
+    try! Data("oops".utf8).write(to: bad)
+    precondition(MarkStore(bad).entries.isEmpty)
+    let aside = try! FileManager.default.contentsOfDirectory(atPath: "build").filter { $0.hasPrefix("marks-test.damaged") }
+    precondition(aside.count == 1)
+    aside.forEach { try? FileManager.default.removeItem(atPath: "build/" + $0) }
+    lib.undos = []
+    lib.open(folder)
+    await settle()
 }

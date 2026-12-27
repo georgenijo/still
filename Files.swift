@@ -11,6 +11,8 @@ struct Toast: Equatable {
 struct Undo: Sendable {
     let verb: String
     var moves: [Move]
+    /// Set when the action changed marks instead of files.
+    var marks: [(path: String, entry: MarkStore.Entry?)]?
 }
 struct Move: Sendable {
     let from: String
@@ -323,8 +325,10 @@ extension Library {
         let place = steps
         perform({}) { [self] _ in
             guard let last = undos.popLast() else { return }
+            if let old = last.marks { return restoreMarks(old) }
             perform({ FileWork.restore(last.moves) }) { [self] out, lost in
                 let undone = Set(out.moves.map(\.from))
+                marks.carry(out.moves)
                 if last.verb == "Rename" { relocate(out.moves) }
                 else {
                     drop(Array(undone))
@@ -348,6 +352,7 @@ extension Library {
         }
         let path = item.path, base = name
         perform({ FileWork.rename(path, to: base) }) { [self] out in
+            marks.carry(out.moves)
             relocate(out.moves)
             if !out.moves.isEmpty { undos.append(Undo(verb: "Rename", moves: out.moves)) }
             let extra = out.moves.count - 1
@@ -379,6 +384,7 @@ extension Library {
         let place = steps
         perform({ FileWork.send(paths, to: folder, copying: copy) }) { [self] out in
             if !copy {
+                marks.carry(out.moves)
                 drop(out.moves.map(\.from))
                 insert(out.failed.map(\.path), focus: steps == place)
                 if !out.moves.isEmpty { undos.append(Undo(verb: "Move", moves: out.moves)) }

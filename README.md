@@ -10,6 +10,14 @@ A minimal photo viewer for macOS. Pick a drive or folder and browse its photos i
 - Slow drives show photos while the rest of the folder is still being read.
 - Thumbnails are kept in `~/Library/Caches/local.still.viewer` (trimmed to about 1 GB whenever you open a folder), so folders open faster the next time.
 
+## Picks and rejects
+
+Press P to pick a photo or X to reject it, and Still moves to the next one. Press the same key again, or U, to clear a mark, and ⌘Z to undo. In the grid, marks apply to everything selected.
+
+Use the folder menu or ⌘1 to ⌘4 to show all photos, picks, rejects or unmarked ones. When you're done, show the rejects and choose **Move all to Trash**.
+
+Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer/marks.json`, and nothing is written to your cards or drives. They follow photos you rename or move in Still, but not ones you change in Finder.
+
 ## Files
 
 Rename, move, copy or trash photos from the File menu or by right-clicking. In the grid, select several with Shift, ⌘ or by dragging around them, and drag them out to copy them to Finder or another app.
@@ -41,6 +49,9 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | Space | Toggle grid |
 | Return or double-click | Open the selected photo from the grid |
 | Double-click, pinch or Z | Zoom |
+| P, X | Pick or reject, then go to the next photo |
+| U | Clear the mark |
+| ⌘1 to ⌘4 | Show all, picks, rejects or unmarked |
 | Delete | Move to Trash |
 | ⌘Z | Undo |
 | ⌘E | Rename |

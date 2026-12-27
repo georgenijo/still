@@ -76,6 +76,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         return .terminateLater
     }
+    func applicationWillTerminate(_ note: Notification) { lib.marks.flush() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     @objc func drivesChanged(_ note: Notification) {
@@ -86,8 +87,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     /// Returns whether the key was used up.
     func key(_ event: NSEvent) -> Bool {
-        // Holding Delete, with or without ⌘, must not run through the folder.
-        if event.isARepeat && [51, 117].contains(event.keyCode) { return true }
+        // Holding Delete, with or without ⌘, or a mark key must not run through the folder.
+        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
         guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
         // Buttons and sliders reached with the keyboard need these themselves.
         if [36, 49, 123, 124, 125, 126].contains(event.keyCode), let focus = window.firstResponder as? NSView,
@@ -112,6 +113,9 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             else if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
         default:
             switch text {
+            case "p": lib.mark(.pick)
+            case "x": lib.mark(.reject)
+            case "u": lib.mark(nil)
             case "g": lib.toggleGrid()
             case "f": full()
             case "i": details()
@@ -150,6 +154,10 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         file.addItem(withTitle:"Close", action:#selector(NSWindow.performClose(_:)), keyEquivalent:"w")
         file.addItem(.separator())
         for item in actions() { file.addItem(item) }
+        let photo = submenu("Photo")
+        for item in markItems() { photo.addItem(item) }
+        photo.addItem(.separator())
+        command(photo,"Move Rejects to Trash…",#selector(trashRejects),"")
         let edit = submenu("Edit")
         command(edit,"Undo",#selector(undoLast),"z")
         edit.addItem(.separator())
@@ -159,6 +167,11 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
         edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         let view = submenu("View")
+        for (n, filter) in Filter.allCases.enumerated() {
+            command(view,"Show \(filter.rawValue)",#selector(setFilter(_:)),"\(n + 1)")
+            view.items.last!.representedObject = filter.rawValue
+        }
+        view.addItem(.separator())
         command(view,"Toggle Grid",#selector(toggle),"g")
         command(view,"Photo Details",#selector(details),"i")
         view.addItem(.separator())
@@ -171,6 +184,19 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.windowsMenu = win
         NSApp.mainMenu = main
     }
+    /// The keys are only named here. As real shortcuts they would get in the way of typing.
+    private func markItems() -> [NSMenuItem] {
+        [("Pick  (P)", #selector(pick)), ("Reject  (X)", #selector(reject)), ("Clear Mark  (U)", #selector(unmark))].map { title, action in
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            return item
+        }
+    }
+    @objc func pick() { lib.mark(.pick) }
+    @objc func reject() { lib.mark(.reject) }
+    @objc func unmark() { lib.mark(nil) }
+    @objc func trashRejects() { lib.trashRejects() }
+    @objc func setFilter(_ sender: NSMenuItem) { (sender.representedObject as? String).flatMap(Filter.init).map(lib.show) }
     private func actions() -> [NSMenuItem] {
         [("Rename…", #selector(rename(_:)), "e"), ("Move to…", #selector(moveTo(_:)), "m"),
          ("Copy to…", #selector(copyTo(_:)), "c"), ("Move to Trash", #selector(trash(_:)), "\u{8}")].map { title, action, key in
@@ -182,6 +208,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     func photoMenu() -> NSMenu {
         let menu = NSMenu()
+        for item in markItems() { menu.addItem(item) }
+        menu.addItem(.separator())
         let show = menu.addItem(withTitle: "Show in Finder", action: #selector(reveal(_:)), keyEquivalent: "")
         show.target = self
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
@@ -202,6 +230,11 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(rename(_:)): return lib.targets.count == 1
         case #selector(moveTo(_:)), #selector(copyTo(_:)), #selector(trash(_:)), #selector(reveal(_:)), #selector(copy(_:)): return !lib.targets.isEmpty
         case #selector(selectAll(_:)): return lib.grid
+        case #selector(pick), #selector(reject), #selector(unmark): return !lib.targets.isEmpty
+        case #selector(trashRejects): return lib.rejects > 0 && !lib.busy
+        case #selector(setFilter(_:)):
+            item.state = item.representedObject as? String == lib.filter.rawValue ? .on : .off
+            return !lib.all.isEmpty
         default: return true
         }
     }

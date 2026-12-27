@@ -70,6 +70,15 @@ final class Cell: NSCollectionViewItem {
     private var ticket: Loader.Ticket?
     private weak var loader: Loader?
     var strip = false
+    private let badge = CALayer()
+    var mark: Mark? {
+        didSet {
+            badge.isHidden = mark == nil
+            badge.contents = mark.map(Badge.image)
+            picture.opacity = mark == .reject ? 0.35 : 1
+            view.setAccessibilityLabel([view.toolTip, mark.map { $0 == .pick ? "pick" : "reject" }].compactMap { $0 }.joined(separator: ", "))
+        }
+    }
 
     private final class Holder: NSView {
         var arrange: (() -> Void)?
@@ -80,7 +89,7 @@ final class Cell: NSCollectionViewItem {
         holder.wantsLayer = true
         holder.setAccessibilityElement(true)
         holder.setAccessibilityRole(.image)
-        let still: [String: CAAction] = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "borderColor": NSNull(), "hidden": NSNull()]
+        let still: [String: CAAction] = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "borderColor": NSNull(), "hidden": NSNull(), "opacity": NSNull()]
         picture.actions = still
         ring.actions = still
         picture.contentsGravity = .resizeAspectFill
@@ -93,20 +102,26 @@ final class Cell: NSCollectionViewItem {
         ring.isHidden = true
         holder.layer!.addSublayer(picture)
         holder.layer!.addSublayer(ring)
+        badge.actions = still
+        badge.isHidden = true
+        badge.contentsGravity = .resizeAspect
+        holder.layer!.addSublayer(badge)
         holder.arrange = { [weak self, weak holder] in
             guard let self, let holder else { return }
             picture.frame = holder.bounds
             ring.frame = holder.bounds.insetBy(dx: -4, dy: -4)
+            let size: CGFloat = holder.bounds.width > 100 ? 24 : 17
+            badge.frame = CGRect(x: holder.bounds.maxX - size - 4, y: 4, width: size, height: size)
         }
         view = holder
     }
     override var isSelected: Bool { didSet { ring.isHidden = !isSelected; view.setAccessibilitySelected(isSelected) } }
 
-    func show(_ item: Item, _ loader: Loader) {
+    func show(_ item: Item, _ mark: Mark?, _ loader: Loader) {
         loader.cancel(ticket)
         self.loader = loader
         view.toolTip = item.name
-        view.setAccessibilityLabel(item.name)
+        self.mark = mark
         picture.contents = nil
         ticket = loader.load(item) { [weak self] photo in self?.picture.contents = photo?.levels[0] }
     }
@@ -116,6 +131,28 @@ final class Cell: NSCollectionViewItem {
         picture.contents = nil
     }
     func stop() { loader?.cancel(ticket); ticket = nil }
+}
+
+/// Drawn once and shared, since a CALayer can't show an SF Symbol itself.
+@MainActor
+enum Badge {
+    private static let images = [Mark.pick: draw("checkmark", NSColor(honey), .black), .reject: draw("xmark", NSColor(ruby), .white)]
+    static func image(_ mark: Mark) -> CGImage { images[mark]! }
+    private static func draw(_ symbol: String, _ fill: NSColor, _ ink: NSColor) -> CGImage {
+        let size = NSSize(width: 72, height: 72)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.withAlphaComponent(0.55).setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            fill.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 5, dy: 5)).fill()
+            let style = NSImage.SymbolConfiguration(pointSize: 32, weight: .bold).applying(.init(paletteColors: [ink]))
+            if let mark = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(style) {
+                mark.draw(in: NSRect(x: rect.midX - mark.size.width / 2, y: rect.midY - mark.size.height / 2, width: mark.size.width, height: mark.size.height))
+            }
+            return true
+        }
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+    }
 }
 
 final class ThumbCollection: NSCollectionView {
@@ -159,6 +196,7 @@ struct Thumbs: NSViewRepresentable {
         let view = ThumbCollection()
         let layout: UniformLayout
         private var version = -1
+        private var marks = -1
         private var index = -1
         private var width = 0.0
         private var size = CGSize.zero
@@ -209,6 +247,12 @@ struct Thumbs: NSViewRepresentable {
                 ahead = [:]
                 view.reloadData()
                 place = true
+            }
+            if marks != lib.markVersion {
+                marks = lib.markVersion
+                for path in view.indexPathsForVisibleItems() where lib.files.indices.contains(path.item) {
+                    (view.item(at: path) as? Cell)?.mark = lib.marks[lib.files[path.item]]
+                }
             }
             let want = strip ? (lib.files.isEmpty ? [] : IndexSet(integer: lib.index)) : lib.selected
             if view.selectionIndexes != want || place { view.selectionIndexes = want }
@@ -261,7 +305,7 @@ struct Thumbs: NSViewRepresentable {
         func collectionView(_ view: NSCollectionView, numberOfItemsInSection section: Int) -> Int { lib.files.count }
         func collectionView(_ view: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
             let cell = view.makeItem(withIdentifier: Cell.id, for: path) as! Cell
-            if lib.files.indices.contains(path.item) { cell.show(lib.files[path.item], lib.thumbs) }
+            if lib.files.indices.contains(path.item) { let item = lib.files[path.item]; cell.show(item, lib.marks[item], lib.thumbs) }
             return cell
         }
         func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {

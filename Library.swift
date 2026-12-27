@@ -140,7 +140,15 @@ struct Scan: Sendable {
 @MainActor
 final class Library: ObservableObject {
     @Published var root: URL?
+    /// Every photo in the folder. `files` is the part the filter lets through.
+    private(set) var all = [Item]()
     @Published private(set) var files = [Item]()
+    @Published private(set) var filter = Filter.all
+    /// Changes with every mark, so views can redraw badges.
+    @Published private(set) var markVersion = 0
+    private(set) var picks = 0
+    private(set) var rejects = 0
+    let marks = MarkStore.standard()
     @Published private(set) var index = 0
     /// Grid selection, as positions in `files`.
     @Published private(set) var selected = IndexSet()
@@ -213,7 +221,7 @@ final class Library: ObservableObject {
         scanTask?.cancel()
         let path = (try? picked.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? picked.path
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        let rescan = root?.path == path && !files.isEmpty
+        let rescan = root?.path == path && !all.isEmpty
         busy = true
         gone = []
         fresh = [:]
@@ -223,7 +231,8 @@ final class Library: ObservableObject {
             skipped = 0
             grid = false
             steps += 1
-            replace([], focus: 0)
+            filter = .all
+            replace([], showing: nil)
         }
         #if !TESTING
         Task.detached(priority: .background) { DiskCache.standard.prune(limit: 1 << 30) }
@@ -246,8 +255,7 @@ final class Library: ObservableObject {
                     #endif
                 }
                 // The photo on screen stays put as more arrive. Delete must never hit one that just slid in.
-                let shown = current?.path
-                replace(list, focus: list.firstIndex { $0.path == shown } ?? index, selecting: chosen)
+                replace(list, showing: current?.path, selecting: chosen)
             }
         }
     }
@@ -256,19 +264,50 @@ final class Library: ObservableObject {
         #if !TESTING
         UserDefaults.standard.set(new.rawValue, forKey: "order")
         #endif
-        let path = current?.path
-        let list = new.sorted(files)
-        replace(list, focus: list.firstIndex { $0.path == path } ?? 0, selecting: chosen)
+        replace(new.sorted(all), showing: current?.path, selecting: chosen)
+    }
+    func show(_ new: Filter) {
+        guard new != filter else { return }
+        // If the current photo is hidden, land on the next one that isn't.
+        let place = current.flatMap { item in all.firstIndex { $0.path == item.path } } ?? 0
+        let near = all.prefix(place).count { new.shows(marks[$0]) }
+        filter = new
+        steps += 1
+        replace(all, showing: current?.path, near: near, selecting: grid ? chosen : [])
+    }
+    func refreshMarks() {
+        steps += 1
+        markVersion += 1
+        if filter == .all { countMarks() } else {
+            // Marked photos may leave the list, so land where the current one was.
+            let near = files.prefix(index).count { filter.shows(marks[$0]) }
+            replace(all, showing: current?.path, near: near, selecting: chosen)
+        }
+    }
+    private func countMarks() {
+        picks = 0
+        rejects = 0
+        if marks.entries.isEmpty { return }
+        for item in all {
+            switch marks[item] {
+            case .pick: picks += 1
+            case .reject: rejects += 1
+            case nil: break
+            }
+        }
     }
 
     // MARK: The list
 
-    private func replace(_ list: [Item], focus: Int, selecting: Set<String> = []) {
-        files = list
+    /// Shows `path` if it is still in the list, and otherwise whatever is at `near`.
+    private func replace(_ list: [Item], showing path: String?, near: Int? = nil, selecting: Set<String> = []) {
+        all = list
+        countMarks()
+        files = filter == .all ? list : list.filter { filter.shows(marks[$0]) }
         version += 1
-        index = max(0, min(focus, list.count - 1))
-        selected = selecting.isEmpty ? [] : IndexSet(list.indices.filter { selecting.contains(list[$0].path) })
-        if selected.isEmpty && !list.isEmpty { selected = [index] }
+        index = path.flatMap { path in files.firstIndex { $0.path == path } } ?? max(0, min(near ?? index, files.count - 1))
+        selected = selecting.isEmpty ? [] : IndexSet(files.indices.filter { selecting.contains(files[$0].path) })
+        if selected.isEmpty && !files.isEmpty { selected = [index] }
         if let first = selected.first, !selected.contains(index) { index = selected.integerGreaterThan(index) ?? first }
         anchor = index
         if list.isEmpty { grid = false }
@@ -280,9 +319,9 @@ final class Library: ObservableObject {
         let paths = Set(list)
         gone.formUnion(paths)
         paths.forEach { fresh[$0] = nil }
-        guard files.contains(where: { paths.contains($0.path) }) else { return }
+        guard all.contains(where: { paths.contains($0.path) }) else { return }
         let before = files.prefix(index).reduce(0) { $0 + (paths.contains($1.path) ? 0 : 1) }
-        replace(files.filter { !paths.contains($0.path) }, focus: before, selecting: chosen.subtracting(paths))
+        replace(all.filter { !paths.contains($0.path) }, showing: current?.path, near: before, selecting: chosen.subtracting(paths))
     }
     private func items(_ paths: [String]) -> [Item] {
         guard let root else { return [] }
@@ -292,15 +331,14 @@ final class Library: ObservableObject {
     }
     /// Adds files that belong to the open folder. Leaves the user where they are unless asked to focus.
     func insert(_ paths: [String], focus: Bool) {
-        let have = Set(files.map(\.path))
+        let have = Set(all.map(\.path))
         let new = items(paths).filter { !have.contains($0.path) }
         gone.subtract(paths)
         for item in new { fresh[item.path] = item }
         guard !new.isEmpty else { return }
-        let list = order.sorted(files + new)
-        let added = Set(new.map(\.path)), old = current?.path
-        let position = list.firstIndex { focus ? added.contains($0.path) : $0.path == old } ?? 0
-        replace(list, focus: position, selecting: focus ? added : chosen)
+        let list = order.sorted(all + new), added = Set(new.map(\.path))
+        let first = focus ? list.first { added.contains($0.path) && filter.shows(marks[$0]) }?.path : nil
+        replace(list, showing: first ?? current?.path, selecting: first != nil ? added : chosen)
     }
     /// Follows renamed files, keeping the same photos shown and selected.
     func relocate(_ moves: [Move]) {
@@ -312,8 +350,8 @@ final class Library: ObservableObject {
         for item in new { fresh[item.path] = item }
         guard !new.isEmpty else { return }
         let shown = current.map { names[$0.path] ?? $0.path }, keep = Set(chosen.map { names[$0] ?? $0 })
-        let list = order.sorted(files.filter { names[$0.path] == nil && !arrived.contains($0.path) } + new)
-        replace(list, focus: list.firstIndex { $0.path == shown } ?? index, selecting: keep)
+        let list = order.sorted(all.filter { names[$0.path] == nil && !arrived.contains($0.path) } + new)
+        replace(list, showing: shown, selecting: keep)
     }
 
     // MARK: Moving around
