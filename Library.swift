@@ -155,6 +155,15 @@ final class Library: ObservableObject {
     private(set) var rejects = 0
     let marks = MarkStore.standard()
 
+    // Slideshow, see Play.swift.
+    @Published var playing = false
+    @Published var paused = false
+    /// Seconds each photo stays up.
+    @Published var pace = 5.0
+    var playTask: Task<Void, Never>?
+    var activity: NSObjectProtocol?
+    @Published private(set) var recents = [String]()
+
     // Editing, see Editing.swift.
     let edits = EditStore.standard()
     /// Changes with every edit, so views can redraw.
@@ -242,8 +251,11 @@ final class Library: ObservableObject {
         runTests(self)
         #else
         order = UserDefaults.standard.string(forKey: "order").flatMap(Order.init) ?? .name
+        recents = UserDefaults.standard.stringArray(forKey: "recent") ?? []
+        let saved = UserDefaults.standard.double(forKey: "pace")
+        if Library.paces.contains(saved) { pace = saved }
         if let path = UserDefaults.standard.string(forKey: "folder") {
-            open(URL(fileURLWithPath: path, isDirectory: true))
+            open(URL(fileURLWithPath: path, isDirectory: true), at: UserDefaults.standard.string(forKey: "photo"))
         } else if let drive = volumes.first(where: { $0.lastPathComponent == "Untitled" }) {
             open(drive)
         }
@@ -258,7 +270,26 @@ final class Library: ObservableObject {
         panel.directoryURL = root ?? URL(fileURLWithPath: "/Volumes")
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
-    func open(_ picked: URL) {
+    /// Remembers the photo on screen for next time.
+    func savePlace() {
+        #if !TESTING
+        UserDefaults.standard.set(current?.path, forKey: "photo")
+        #endif
+    }
+    func setPace(_ new: Double) {
+        pace = new
+        #if !TESTING
+        UserDefaults.standard.set(new, forKey: "pace")
+        #endif
+    }
+    func setRecents(_ list: [String]) {
+        recents = list
+        #if !TESTING
+        UserDefaults.standard.set(list, forKey: "recent")
+        #endif
+    }
+    /// `at` is a photo to start on, used unless the user has moved by the time it is found.
+    func open(_ picked: URL, at start: String? = nil) {
         scanTask?.cancel()
         let path = (try? picked.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? picked.path
         let folder = URL(fileURLWithPath: path, isDirectory: true)
@@ -280,7 +311,10 @@ final class Library: ObservableObject {
             sharpest = []
             blurry = []
             replace([], showing: nil)
+            stopPlaying()
         }
+        let began = steps
+        var start = rescan ? nil : start
         #if !TESTING
         Task.detached(priority: .background) { DiskCache.standard.prune(limit: 1 << 30) }
         #endif
@@ -300,9 +334,14 @@ final class Library: ObservableObject {
                     #if !TESTING
                     if !list.isEmpty { UserDefaults.standard.set(folder.path, forKey: "folder") }
                     #endif
+                    if !list.isEmpty { setRecents(Library.remembering(folder.path, in: recents)) }
                 }
                 // The photo on screen stays put as more arrive. Delete must never hit one that just slid in.
-                replace(list, showing: current?.path, selecting: chosen)
+                if steps != began { start = nil }
+                if let first = start, list.contains(where: { $0.path == first }) {
+                    replace(list, showing: first)
+                    start = nil
+                } else { replace(list, showing: current?.path, selecting: chosen) }
             }
         }
     }
@@ -628,6 +667,7 @@ final class Library: ObservableObject {
     }
     func toggleGrid() {
         guard current != nil else { return }
+        stopPlaying()
         draft = nil
         if comparing { stopComparing(toGrid: true) } else if grid { openSelected() } else { selected = [index]; anchor = index; grid = true }
     }

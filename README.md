@@ -18,6 +18,10 @@ Use the folder menu or ⌘1 to ⌘4 to show all photos, picks, rejects or unmark
 
 Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer/marks.json`, and nothing is written to your cards or drives. They follow photos you rename or move in Still, but not ones you change in Finder.
 
+## Slideshow
+
+Press S to fill the screen with a slideshow of the photos you're showing. Space pauses, the arrow keys move, P and X still mark, and Esc ends it. Choose 3, 5 or 10 seconds per photo in the View menu.
+
 ## Compare
 
 Press C to see a photo beside the next one, or select up to four in the grid first. Zooming and panning move all of them together, so it's easy to see which is sharpest. Click a photo or use the arrow keys to choose the one that P, X and Delete act on. Return opens it alone, and Esc goes back.
@@ -61,7 +65,7 @@ open build/Still.app
 
 To install it, copy `build/Still.app` to your Applications folder.
 
-On first launch, Still opens a drive named `Untitled` if one is connected. Otherwise, choose a folder with ⌘O. It reopens your last folder after that.
+On first launch, Still opens a drive named `Untitled` if one is connected. Otherwise, choose a folder with ⌘O. It reopens your last folder and photo after that, and the folder menu lists recent ones.
 
 ## Shortcuts
 
@@ -74,6 +78,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | P, X | Pick or reject, then go to the next photo |
 | U | Clear the mark |
 | C | Compare side by side |
+| S | Slideshow |
 | E | Edit |
 | K | Crop. Return accepts, Esc cancels |
 | [ ] | Rotate left or right |

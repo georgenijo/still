@@ -6,6 +6,9 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let lib = Library()
     var window: NSWindow!
     var monitor: Any?
+    /// The slideshow made the window full screen.
+    private var filled = false
+    private var filling = false
     #if TESTING
     /// Tests stay out of the way unless asked to run the parts that need a visible window.
     static let showsTests = ProcessInfo.processInfo.environment["STILL_TEST_WINDOW"] != nil
@@ -52,6 +55,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let self, self.window.isKeyWindow, NSApp.modalWindow == nil else { return event }
             return self.key(event) ? nil : event
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(enteredFullScreen), name: NSWindow.didEnterFullScreenNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(leftFullScreen), name: NSWindow.didExitFullScreenNotification, object: window)
         let center = NSWorkspace.shared.notificationCenter
         for notice in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             center.addObserver(self, selector: #selector(drivesChanged), name: notice, object: nil)
@@ -80,7 +85,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         return .terminateLater
     }
-    func applicationWillTerminate(_ note: Notification) { lib.marks.flush(); lib.edits.flush() }
+    func applicationWillTerminate(_ note: Notification) { lib.savePlace(); lib.marks.flush(); lib.edits.flush() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationDidResignActive(_ note: Notification) { lib.peeking = false }
@@ -94,7 +99,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Returns whether the key was used up.
     func key(_ event: NSEvent) -> Bool {
         // Holding Delete, with or without ⌘, or a mark key must not run through the folder.
-        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u", "c", "e", "k", "[", "]"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
+        if event.isARepeat && ([51, 117].contains(event.keyCode) || ["p", "x", "u", "c", "s", "e", "k", "[", "]"].contains(event.charactersIgnoringModifiers?.lowercased())) { return true }
         // Letters belong to the search field while it is being typed in.
         if window.firstResponder is NSText { return false }
         guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
@@ -105,6 +110,15 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     func handle(_ code: UInt16, _ text: String, shift: Bool = false) -> Bool {
         if lib.files.isEmpty && [36, 49, 51, 117, 123, 124, 125, 126].contains(code) { return false }
+        if lib.playing {
+            switch code {
+            case 53: endPlaying(); return true
+            case 49: lib.paused.toggle(); return true
+            case 123, 124, 125, 126, 51, 117: break
+            // Marks work without stopping. Anything else ends the slideshow first.
+            default: if !["p", "x", "u", "f"].contains(text) { endPlaying(); if text == "s" { return true } }
+            }
+        }
         switch code {
         case 123, 124, 125, 126:
             let delta = code == 123 || code == 126 ? -1 : 1
@@ -140,6 +154,7 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             case "]": lib.rotate(1)
             case "\\": lib.peeking = !lib.grid
             case "g": lib.toggleGrid()
+            case "s": startPlaying()
             case "f": full()
             case "i": details()
             case "z": lib.setZoom(lib.zoom > 1 ? 1 : 2)
@@ -214,6 +229,13 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         command(view,"Compare  (C)",#selector(compare),"")
         command(view,"Photo Details",#selector(details),"i")
         view.addItem(.separator())
+        command(view,"Slideshow  (S)",#selector(startPlaying),"")
+        for pace in Library.paces {
+            command(view,"\(Int(pace)) Seconds per Photo",#selector(setPace(_:)),"")
+            view.items.last!.representedObject = pace
+            view.items.last!.indentationLevel = 1
+        }
+        view.addItem(.separator())
         command(view,"Zoom In",#selector(zoomIn),"=")
         command(view,"Zoom Out",#selector(zoomOut),"-")
         command(view,"Fit to Window",#selector(fit),"0")
@@ -273,6 +295,10 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(rename(_:)): return lib.targets.count == 1
         case #selector(moveTo(_:)), #selector(copyTo(_:)), #selector(trash(_:)), #selector(reveal(_:)), #selector(copy(_:)): return !lib.targets.isEmpty
         case #selector(selectAll(_:)): return lib.grid
+        case #selector(startPlaying): return lib.files.count > 1 && !lib.playing
+        case #selector(setPace(_:)):
+            item.state = item.representedObject as? Double == lib.pace ? .on : .off
+            return true
         case #selector(compare):
             item.state = lib.comparing ? .on : .off
             return lib.files.count > 1
@@ -300,6 +326,33 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func reload() { if let folder = lib.root { lib.open(folder) } }
     @objc func reveal(_ sender: Any?) { lib.reveal(items(sender)) }
     @objc func details() { if lib.grid { lib.openSelected() }; lib.info.toggle() }
+    /// Fills the screen, and puts the window back afterwards if it wasn't already full screen.
+    @objc func startPlaying() {
+        guard !lib.playing, lib.files.count > 1 else { return }
+        lib.play()
+        NSCursor.setHiddenUntilMouseMoves(true)
+        filled = window.isVisible && !window.styleMask.contains(.fullScreen)
+        filling = filled
+        if filled { window.toggleFullScreen(nil) }
+    }
+    func endPlaying() {
+        lib.stopPlaying()
+        if filled && !filling && window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+    }
+    /// macOS ignores a request to leave full screen while still entering it, so a quickly stopped slideshow leaves here.
+    @objc func enteredFullScreen() {
+        filling = false
+        guard filled && !lib.playing else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in
+            if filled && !lib.playing && window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+        }
+    }
+    @objc func leftFullScreen() {
+        filled = false
+        filling = false
+        lib.stopPlaying()
+    }
+    @objc func setPace(_ sender: NSMenuItem) { (sender.representedObject as? Double).map(lib.setPace) }
     @objc func find() {
         guard !lib.all.isEmpty else { return }
         if lib.find == nil { lib.search("") }
