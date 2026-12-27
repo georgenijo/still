@@ -231,6 +231,20 @@ func runTests(_ lib: Library) {
         await click(strip, CGPoint(x: (strip.collectionViewLayout as! UniformLayout).frame(6).midX, y: 43))
         precondition(lib.index == 6 && lib.zoom == 1, "index \(lib.index), zoom \(lib.zoom), in front \(NSApp.isActive && window.isKeyWindow)")
 
+        // The mark button on the photo, and the filter shortcuts.
+        lib.mark(.reject)
+        lib.select(6)
+        await settle()
+        precondition(lib.rejects == 1 && shortcut("3") && lib.filter == .rejects && lib.files.count == 1)
+        precondition(shortcut("1") && lib.filter == .all && lib.index == 6)
+        await settle()
+        await click(find(StageView.self, window.contentView!)!, CGPoint(x: 55, y: 30))
+        precondition(lib.rejects == 0 && lib.index == 6, "rejects \(lib.rejects), index \(lib.index)")
+        precondition(shortcut("z"))
+        await finish()
+        precondition(lib.rejects == 1)
+        lib.mark(nil)
+
         }
 
         lib.open(folder.appendingPathComponent("missing"))
