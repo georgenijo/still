@@ -51,6 +51,16 @@ struct Header: View {
                             Text(lib.count(filter).map { "\(filter.rawValue) (\($0.formatted()))" } ?? "\(filter.rawValue)")
                         }
                     }
+                    let recent = lib.recents.filter { $0 != lib.root?.path }
+                    if !recent.isEmpty {
+                        Menu("Recent folders") {
+                            ForEach(recent, id: \.self) { path in
+                                Button(FileManager.default.displayName(atPath: path)) { lib.open(URL(fileURLWithPath: path, isDirectory: true)) }.help(path)
+                            }
+                            Divider()
+                            Button("Clear") { lib.setRecents([]) }
+                        }
+                    }
                     Divider()
                     ForEach(lib.volumes, id: \.self) { drive in
                         Button { lib.open(drive) } label: {
@@ -124,7 +134,10 @@ struct Stage: View {
                     Button("Try again") { lib.retry() }
                 }
             }
-            if lib.files.count > 1 && lib.draft == nil {
+            if lib.playing && lib.paused {
+                VStack { Spacer(); Label("Paused", systemImage: "pause.fill").font(.system(size: 12, weight: .medium)).padding(.horizontal, 13).padding(.vertical, 7).background(.black.opacity(0.6), in: Capsule()).padding(24) }
+            }
+            if lib.files.count > 1 && lib.draft == nil && !lib.playing {
                 HStack {
                     arrow(-1)
                     Spacer()
@@ -132,7 +145,7 @@ struct Stage: View {
                 }.padding(.horizontal, 16).opacity(over ? 1 : 0.8)
             }
             let mark = lib.current.flatMap { lib.marks[$0] }
-            if lib.current != nil && lib.draft == nil && (over || mark != nil) {
+            if lib.current != nil && lib.draft == nil && !lib.playing && (over || mark != nil) {
                 VStack { Spacer()
                     HStack(spacing: 8) {
                         if over || mark == .pick { Flag(mark: .pick, on: mark == .pick) { lib.mark(.pick) } }
@@ -180,6 +193,12 @@ struct Details: View {
                 if lib.photo?.damaged == true { field("Problem", "This file is damaged or incomplete, so part of it may be missing.") }
                 field("Size",lib.current.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) })
                 field("Taken",lib.photo?.taken)
+                field("Camera",lib.photo?.shot?.camera)
+                field("Lens",lib.photo?.shot?.lens)
+                field("Settings",lib.photo?.shot?.settings)
+                if let map = lib.photo?.shot?.map {
+                    Button("Show in Maps") { NSWorkspace.shared.open(map) }.help("Opens this photo’s location in Apple Maps")
+                }
                 field("Modified",lib.current.map { Date(timeIntervalSinceReferenceDate: $0.date).formatted(date: .abbreviated, time: .shortened) })
                 field("Folder",lib.current?.folder)
                 Button("Show in Finder") { lib.reveal() }.controlSize(.regular)
@@ -240,8 +259,8 @@ struct Viewer: View {
     @ObservedObject var lib: Library
     var body: some View {
         VStack(spacing:0) {
-            Header(lib:lib)
-            if (lib.filter != .all || lib.find != nil) && !lib.all.isEmpty { FilterBar(lib: lib) }
+            if !lib.playing { Header(lib:lib) }
+            if !lib.playing && (lib.filter != .all || lib.find != nil) && !lib.all.isEmpty { FilterBar(lib: lib) }
             if lib.filter.searches, let progress = lib.analysis {
                 Spacer()
                 Searching(lib: lib, progress: progress)
@@ -279,9 +298,9 @@ struct Viewer: View {
             else {
                 HStack(spacing:0) {
                     if lib.comparing { Compare(lib: lib) } else { Stage(lib:lib) }
-                    if lib.info { Details(lib:lib) } else if lib.editing { EditPanel(lib: lib) }
+                    if lib.playing { EmptyView() } else if lib.info { Details(lib:lib) } else if lib.editing { EditPanel(lib: lib) }
                 }
-                if !lib.comparing { Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal) }
+                if !lib.comparing && !lib.playing { Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal) }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(canvas)
             .overlay(alignment: .bottom) { ToastView(lib: lib).padding(.bottom, lib.grid || lib.files.isEmpty ? 22 : lib.comparing ? 60 : 105) }

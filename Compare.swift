@@ -21,6 +21,7 @@ extension Library {
     func compare() {
         if comparing { return stopComparing() }
         guard files.count > 1, current != nil else { return }
+        stopPlaying()
         let set = grid && selected.count > 1 ? selected : alike ?? [index, index + 1 < files.count ? index + 1 : index - 1]
         guard set.count <= Library.mostCompared else { return say("Select up to \(Library.mostCompared) photos to compare.") }
         beginComparing(set)

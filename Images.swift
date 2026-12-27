@@ -18,6 +18,7 @@ struct Photo: @unchecked Sendable {
     var orientation = 1
     var pixels: String?
     var taken: String?
+    var shot: Shot?
     var preview = false
     var damaged = false
     /// Has several frames meant to be played.
@@ -167,6 +168,7 @@ struct Photo: @unchecked Sendable {
         photo.orientation = orientation
         photo.pixels = raw > 4 ? "\(h) × \(w)" : "\(w) × \(h)"
         photo.taken = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String).flatMap(readable)
+        photo.shot = Shot(props)
         photo.moves = ["gif", "png", "webp", "heics"].contains(ext) && CGImageSourceGetCount(src) > 1
         photo.damaged = broken || CGImageSourceGetStatusAtIndex(src, 0) != .statusComplete
         return photo

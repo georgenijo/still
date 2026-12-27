@@ -71,6 +71,7 @@ extension Library {
     }
     func toggleEditing() {
         guard current != nil else { return }
+        stopPlaying()
         if grid { openSelected(); editing = true } else { if comparing { stopComparing(toGrid: false) }; editing.toggle() }
         draft = nil
         if editing { info = false }
@@ -80,6 +81,7 @@ extension Library {
 
     func beginCrop() {
         guard let item = current, photo != nil else { return }
+        stopPlaying()
         if grid { openSelected() }
         if comparing { stopComparing(toGrid: false) }
         editing = true

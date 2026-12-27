@@ -185,6 +185,8 @@ func runTests(_ lib: Library) {
         checkAuto()
         await checkFind(app, lib, folder, finish, settle, snapshot)
         await checkMoving(lib, folder, settle)
+        checkShot()
+        await checkPlaying(app, lib, folder, settle, snapshot)
         precondition(names() == all && lib.find == nil)
         await checkEditing(app, lib, folder, finish, settle, snapshot)
         precondition(names() == all && !lib.editing && lib.edits.entries.isEmpty)
@@ -283,6 +285,26 @@ func runTests(_ lib: Library) {
         precondition(tiles.allSatisfy { abs(spot($0).x - spot(tiles[0]).x) < 0.001 && abs(spot($0).y - spot(tiles[0]).y) < 0.001 })
         lib.stopComparing(toGrid: false)
 
+        // The slideshow fills the screen and gives the window back.
+        lib.select(2)
+        lib.pace = 0.4
+        app.startPlaying()
+        for _ in 0..<100 where !window.styleMask.contains(.fullScreen) || lib.index < 3 { try? await Task.sleep(for: .milliseconds(50)) }
+        precondition(lib.playing && window.styleMask.contains(.fullScreen) && lib.index >= 3)
+        try? await Task.sleep(for: .seconds(1.5))
+        app.endPlaying()
+        for _ in 0..<100 where window.styleMask.contains(.fullScreen) { try? await Task.sleep(for: .milliseconds(50)) }
+        try? await Task.sleep(for: .seconds(1))
+        precondition(!lib.playing && !window.styleMask.contains(.fullScreen))
+        // Stopped before it has finished opening, it still doesn't stay full screen.
+        app.startPlaying()
+        app.endPlaying()
+        try? await Task.sleep(for: .seconds(3))
+        precondition(!lib.playing && !window.styleMask.contains(.fullScreen), "stuck in full screen")
+        lib.pace = 5
+        window.makeKeyAndOrderFront(nil)
+        await settle()
+
         // Typing a search: letters and ⌘Delete go to the text, never to the photos.
         @MainActor func type(_ text: String, _ code: UInt16 = 0, _ flags: NSEvent.ModifierFlags = []) async {
             precondition(NSApp.isActive && window.isKeyWindow, "Another app came to the front during the test. Try again.")
@@ -376,7 +398,7 @@ func runTests(_ lib: Library) {
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): find, auto, moving pictures, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): slideshow, camera details, reopening, find, auto, moving pictures, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -932,6 +954,76 @@ private func checkDirect() {
         }
     }
     precondition(!HEIF.isComplete(Data([0, 0, 0])) && !HEIF.isComplete(Data([0, 0, 0, 1, 0, 0, 0, 0])) && !HEIF.isComplete(Data([0, 0, 0, 4, 1, 1, 1, 1])))
+}
+
+private func checkShot() {
+    func shot(_ tiff: [CFString: Any], _ exif: [CFString: Any], _ gps: [CFString: Any] = [:]) -> Shot {
+        Shot([kCGImagePropertyTIFFDictionary: tiff, kCGImagePropertyExifDictionary: exif, kCGImagePropertyGPSDictionary: gps])
+    }
+    let full = shot([kCGImagePropertyTIFFMake: "FUJIFILM", kCGImagePropertyTIFFModel: "X-T5 "],
+                    [kCGImagePropertyExifLensModel: "XF35mmF1.4 R", kCGImagePropertyExifExposureTime: 0.004, kCGImagePropertyExifFNumber: 1.4, kCGImagePropertyExifISOSpeedRatings: [400], kCGImagePropertyExifFocalLength: 35.0],
+                    [kCGImagePropertyGPSLatitude: 33.5, kCGImagePropertyGPSLatitudeRef: "S", kCGImagePropertyGPSLongitude: 70.25, kCGImagePropertyGPSLongitudeRef: "W"])
+    precondition(full.camera == "FUJIFILM X-T5" && full.lens == "XF35mmF1.4 R" && full.settings == "1/250 s  ·  f/1.4  ·  ISO 400  ·  35 mm", "\(full)")
+    precondition(full.latitude == -33.5 && full.longitude == -70.25 && full.map?.absoluteString == "maps://?ll=-33.500000,-70.250000&q=-33.500000,-70.250000", "\(String(describing: full.map))")
+    precondition(shot([kCGImagePropertyTIFFMake: "Canon", kCGImagePropertyTIFFModel: "Canon EOS R5"], [kCGImagePropertyExifExposureTime: 2.5]).camera == "Canon EOS R5")
+    precondition(shot([:], [kCGImagePropertyExifExposureTime: 2.5]).settings == "2.5 s")
+    // Nonsense and missing values are left out.
+    let odd = shot([kCGImagePropertyTIFFModel: "  "], [kCGImagePropertyExifExposureTime: 0.0, kCGImagePropertyExifFNumber: Double.infinity, kCGImagePropertyExifISOSpeedRatings: [Int]()],
+                   [kCGImagePropertyGPSLatitude: 0.0, kCGImagePropertyGPSLongitude: 0.0])
+    precondition(odd.camera == nil && odd.settings == nil && odd.map == nil)
+    precondition(Shot(nil).camera == nil && shot([:], [:], [kCGImagePropertyGPSLatitude: 400.0, kCGImagePropertyGPSLongitude: 5.0]).map == nil)
+}
+
+@MainActor
+private func checkPlaying(_ app: StillApp, _ lib: Library, _ folder: URL, _ settle: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    lib.pace = 0.3
+    lib.select(24)
+    lib.play()
+    precondition(lib.playing && lib.activity != nil)
+    await settle()
+    snapshot("playing")
+    // Runs past the end and round to the start.
+    for _ in 0..<100 where lib.index != 1 { try? await Task.sleep(for: .milliseconds(50)) }
+    precondition(lib.playing && lib.index == 1)
+    _ = app.handle(49, "")
+    let held = lib.index
+    await settle()
+    await settle()
+    precondition(lib.paused && lib.index == held)
+    _ = app.handle(124, "")
+    precondition(lib.playing && lib.index == held + 1)
+    _ = app.handle(49, "")
+    await settle()
+    precondition(lib.index > held + 1)
+    // Other keys stop it and then do their job.
+    _ = app.handle(0, "g")
+    precondition(!lib.playing && lib.grid && lib.activity == nil && lib.playTask == nil)
+    lib.play()
+    precondition(lib.playing && !lib.grid)
+    _ = app.handle(53, "")
+    precondition(!lib.playing)
+    lib.play()
+    lib.open(folder.appendingPathComponent("Set"))
+    precondition(!lib.playing)
+    await settle()
+    lib.show(.picks)
+    lib.play()
+    precondition(!lib.playing)
+    lib.show(.all)
+    lib.pace = 5
+
+    // Reopening returns to the same photo, unless it is gone or the user has already moved.
+    lib.open(folder, at: folder.path + "/Frame 9.jpg")
+    await settle()
+    precondition(lib.current?.name == "Frame 9.jpg")
+    lib.open(folder.appendingPathComponent("Set"), at: folder.path + "/Frame 9.jpg")
+    await settle()
+    precondition(lib.index == 0 && lib.files.count == 2)
+    let sub = lib.root!.path
+    precondition(Array(lib.recents.prefix(2)) == [sub, (sub as NSString).deletingLastPathComponent], "\(lib.recents)")
+    precondition(Library.remembering("b", in: ["a", "b", "c"]) == ["b", "a", "c"] && Library.remembering("z", in: (0..<20).map(String.init)).count == 8)
+    lib.open(folder)
+    await settle()
 }
 
 private func checkAuto() {

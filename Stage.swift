@@ -20,6 +20,7 @@ final class StageView: NSView {
     /// Playing a GIF or similar: the frame on screen, and a way to stop.
     private(set) var frameShown: CGImage?
     private var player: Player?
+    private var file: String?
     private final class Player { var stopped = false }
     /// Room left around the photo while cropping.
     private var inset: CGFloat = 0
@@ -53,6 +54,11 @@ final class StageView: NSView {
 
     func show(_ new: Photo?, id: String?, zoom: CGFloat, edits: Edits = .none, inset: CGFloat = 0, file: String? = nil) {
         if self.id != id || new?.moves != true { player?.stopped = true; player = nil; frameShown = nil }
+        if self.id != id, self.id != nil, lib?.playing == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.duration = 0.6
+            layer?.add(fade, forKey: "fade")
+        }
         if self.id != id || zoom == 1 { offset = .zero }
         if zoom == 1 { link?.spot = .zero }
         if zoom != self.zoom && self.zoom > 1 && zoom > 1 { offset.x *= zoom / self.zoom; offset.y *= zoom / self.zoom }
@@ -64,14 +70,21 @@ final class StageView: NSView {
         if new == nil { picture.contents = nil }
         if new == nil || !edits.isTonal { drawn = nil; spare = [] }
         place()
-        if player == nil, new?.moves == true, let file, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { play(file) }
+        self.file = file
+        play()
     }
-    private func play(_ file: String) {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { player?.stopped = true; player = nil } else { play() }
+    }
+    /// Plays a GIF once this view is on screen, if it isn't playing already.
+    private func play() {
+        guard player == nil, window != nil, photo?.moves == true, let file, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let player = Player()
         self.player = player
         let status = CGAnimateImageAtURLWithBlock(URL(fileURLWithPath: file) as CFURL, nil) { [weak self] _, image, stop in
             MainActor.assumeIsolated {
-                guard let self, !player.stopped, self.window != nil else { stop.pointee = true; return }
+                guard let self, !player.stopped else { stop.pointee = true; return }
                 self.frameShown = image
                 self.place()
             }
