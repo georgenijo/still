@@ -20,6 +20,8 @@ struct Photo: @unchecked Sendable {
     var taken: String?
     var preview = false
     var damaged = false
+    /// Has several frames meant to be played.
+    var moves = false
 
     /// Size on screen, after orientation.
     var size: CGSize { orientation > 4 ? CGSize(width: height, height: width) : CGSize(width: width, height: height) }
@@ -165,6 +167,7 @@ struct Photo: @unchecked Sendable {
         photo.orientation = orientation
         photo.pixels = raw > 4 ? "\(h) × \(w)" : "\(w) × \(h)"
         photo.taken = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String).flatMap(readable)
+        photo.moves = ["gif", "png", "webp", "heics"].contains(ext) && CGImageSourceGetCount(src) > 1
         photo.damaged = broken || CGImageSourceGetStatusAtIndex(src, 0) != .statusComplete
         return photo
     }

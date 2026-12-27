@@ -208,13 +208,21 @@ struct ToastView: View {
 /// Appears while only some photos are shown, so hidden ones are never a mystery.
 struct FilterBar: View {
     @ObservedObject var lib: Library
+    @FocusState private var typing: Bool
     private var summary: String {
+        if lib.filter == .all { return "\(lib.files.count.formatted()) of \(photoCount(lib.all.count))" }
         if lib.analysis != nil { return "Looking for \(lib.filter.rawValue.lowercased()) photos" }
         if lib.filter == .similar { return "\(photoCount(lib.files.count)) in \(lib.groupCount == 1 ? "1 group" : "\(lib.groupCount.formatted()) groups") that look alike" }
         return "Showing \(lib.filter.rawValue.lowercased()): \(lib.files.count.formatted()) of \(photoCount(lib.all.count))"
     }
     var body: some View {
         HStack(spacing: 14) {
+            if let find = lib.find {
+                TextField("Name or subfolder", text: Binding(get: { find }, set: { lib.search($0) }))
+                    .textFieldStyle(.roundedBorder).frame(width: 210).focused($typing).accessibilityLabel("Find photos by name")
+                    .onAppear { typing = true }.onChange(of: lib.findAgain) { typing = true }
+                    .onSubmit { typing = false }.onExitCommand { lib.search(nil) }
+            }
             Text(summary).monospacedDigit().foregroundStyle(.secondary)
             Spacer()
             if lib.filter == .rejects && lib.rejects > 0 {
@@ -223,7 +231,7 @@ struct FilterBar: View {
             if lib.filter == .similar && !lib.files.isEmpty && lib.analysis == nil {
                 Button("Reject all but the sharpest") { lib.keepSharpest() }.help("Marks the others in each group. Nothing is deleted.")
             }
-            Button("Show all") { lib.show(.all) }
+            Button("Show all") { lib.search(nil); lib.show(.all) }
         }.font(.system(size: 12)).controlSize(.small).padding(.horizontal, 18).frame(height: 34).background(charcoal)
     }
 }
@@ -233,7 +241,7 @@ struct Viewer: View {
     var body: some View {
         VStack(spacing:0) {
             Header(lib:lib)
-            if lib.filter != .all && !lib.all.isEmpty { FilterBar(lib: lib) }
+            if (lib.filter != .all || lib.find != nil) && !lib.all.isEmpty { FilterBar(lib: lib) }
             if lib.filter.searches, let progress = lib.analysis {
                 Spacer()
                 Searching(lib: lib, progress: progress)
@@ -245,9 +253,13 @@ struct Viewer: View {
             } else if lib.files.isEmpty && !lib.all.isEmpty {
                 Spacer()
                 VStack(spacing: 16) {
+                    if let find = lib.find, !find.isEmpty {
+                        Text("No photos match “\(find)”").font(.system(size: 21, weight: .medium))
+                    } else {
                     Text(lib.filter == .unmarked ? "Every photo is marked" : lib.filter.searches ? "No \(lib.filter.rawValue.lowercased()) photos found" : "No \(lib.filter.rawValue.lowercased()) yet").font(.system(size: 21, weight: .medium))
                     Text(lib.filter == .similar ? "Nothing here looks like a copy or part of a burst." : lib.filter == .blurry ? "Every photo has something in focus." : lib.filter == .unmarked ? "You’ve been through them all." : "Press P to pick a photo or X to reject it.").foregroundStyle(.secondary)
-                    Button("Show all") { lib.show(.all) }.controlSize(.large)
+                    }
+                    Button("Show all") { lib.search(nil); lib.show(.all) }.controlSize(.large)
                 }
                 Spacer()
             } else if lib.files.isEmpty {

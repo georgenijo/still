@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// Draws the photo as one GPU layer. Zoom, pan and rotation only change its transform.
@@ -16,6 +17,10 @@ final class StageView: NSView {
     private var dragged = CGPoint.zero
     private var swiped = false
     private var edits = Edits.none
+    /// Playing a GIF or similar: the frame on screen, and a way to stop.
+    private(set) var frameShown: CGImage?
+    private var player: Player?
+    private final class Player { var stopped = false }
     /// Room left around the photo while cropping.
     private var inset: CGFloat = 0
     // The last edited version drawn, and the memory it cycles through.
@@ -46,7 +51,8 @@ final class StageView: NSView {
         }
     }
 
-    func show(_ new: Photo?, id: String?, zoom: CGFloat, edits: Edits = .none, inset: CGFloat = 0) {
+    func show(_ new: Photo?, id: String?, zoom: CGFloat, edits: Edits = .none, inset: CGFloat = 0, file: String? = nil) {
+        if self.id != id || new?.moves != true { player?.stopped = true; player = nil; frameShown = nil }
         if self.id != id || zoom == 1 { offset = .zero }
         if zoom == 1 { link?.spot = .zero }
         if zoom != self.zoom && self.zoom > 1 && zoom > 1 { offset.x *= zoom / self.zoom; offset.y *= zoom / self.zoom }
@@ -58,6 +64,19 @@ final class StageView: NSView {
         if new == nil { picture.contents = nil }
         if new == nil || !edits.isTonal { drawn = nil; spare = [] }
         place()
+        if player == nil, new?.moves == true, let file, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { play(file) }
+    }
+    private func play(_ file: String) {
+        let player = Player()
+        self.player = player
+        let status = CGAnimateImageAtURLWithBlock(URL(fileURLWithPath: file) as CFURL, nil) { [weak self] _, image, stop in
+            MainActor.assumeIsolated {
+                guard let self, !player.stopped, self.window != nil else { stop.pointee = true; return }
+                self.frameShown = image
+                self.place()
+            }
+        }
+        if status != noErr { player.stopped = true }
     }
     override func layout() { super.layout(); place() }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); place() }
@@ -92,7 +111,7 @@ final class StageView: NSView {
         if let link { offset = CGPoint(x: link.spot.x * size.width * scale, y: link.spot.y * size.height * scale) }
         let x = max(0, (size.width * scale - bounds.width) / 2), y = max(0, (size.height * scale - bounds.height) / 2)
         offset = CGPoint(x: max(-x, min(x, offset.x)), y: max(-y, min(y, offset.y)))
-        let level = developed(photo.level(scale * (window?.backingScaleFactor ?? 2)) as AnyObject)
+        let level = developed(frameShown ?? photo.level(scale * (window?.backingScaleFactor ?? 2)) as AnyObject)
         if level !== picture.contents as AnyObject? { picture.contents = level }
         picture.bounds = CGRect(x: 0, y: 0, width: CGFloat(photo.width) * part.width * scale, height: CGFloat(photo.height) * part.height * scale)
         picture.contentsRect = part
@@ -124,6 +143,8 @@ final class StageView: NSView {
     override func magnify(with event: NSEvent) { zoom(to: zoom * (1 + event.magnification), at: event) }
     override func mouseDown(with event: NSEvent) {
         dragged = .zero
+        // A click on the photo ends typing in the search field.
+        if window?.firstResponder is NSText { window?.makeFirstResponder(nil) }
         focus?()
         if event.clickCount == 2 { zoom(to: zoom > 1 ? 1 : 2, at: event) }
     }
@@ -180,6 +201,6 @@ struct StagePicture: NSViewRepresentable {
         var edits = item.map(lib.edit) ?? .none
         if lib.draft != nil { edits = edits.uncropped }
         if lib.peeking { edits = Edits(turns: edits.turns, crop: edits.crop) }
-        view.show(photo, id: item?.id, zoom: lib.zoom, edits: edits, inset: inset)
+        view.show(photo, id: item?.id, zoom: lib.zoom, edits: edits, inset: inset, file: item?.path)
     }
 }

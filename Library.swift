@@ -144,6 +144,11 @@ final class Library: ObservableObject {
     private(set) var all = [Item]()
     @Published private(set) var files = [Item]()
     @Published private(set) var filter = Filter.all
+    /// Text to find in names, or nil when not searching.
+    @Published private(set) var find: String?
+    private var beforeFind: String?
+    /// Asks the search field to take the keyboard again.
+    @Published var findAgain = 0
     /// Changes with every mark, so views can redraw badges.
     @Published private(set) var markVersion = 0
     private(set) var picks = 0
@@ -269,6 +274,7 @@ final class Library: ObservableObject {
             comparing = false
             steps += 1
             filter = .all
+            find = nil
             stopAnalysis()
             groups = [:]
             sharpest = []
@@ -319,7 +325,22 @@ final class Library: ObservableObject {
         replace(all, showing: current?.path, near: near, selecting: grid ? chosen : [])
         if new.searches { analyze() }
     }
-    func passes(_ item: Item) -> Bool {
+    /// Narrows the list to photos whose name or subfolder contains the text. Nil ends the search.
+    func search(_ text: String?) {
+        guard text != find else { return }
+        if find == nil { beforeFind = current?.path }
+        let was = current?.path ?? beforeFind
+        find = text
+        steps += 1
+        replace(all, showing: was, near: 0, selecting: grid ? chosen : [])
+    }
+    private func matches(_ item: Item) -> Bool {
+        guard let find, !find.isEmpty else { return true }
+        let shown = item.path.dropFirst(root.map { $0.path.count } ?? 0)
+        return shown.range(of: find, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+    func passes(_ item: Item) -> Bool { matches(item) && suits(item) }
+    private func suits(_ item: Item) -> Bool {
         switch filter {
         case .all: return true
         case .similar: return groups[item.path] != nil
@@ -331,10 +352,10 @@ final class Library: ObservableObject {
     private func filtered(_ list: [Item]) -> [Item] {
         shaded = []
         groupCount = 0
-        guard filter == .similar else { return filter == .all ? list : list.filter(passes) }
+        guard filter == .similar else { return filter == .all && find?.isEmpty != false ? list : list.filter(passes) }
         var order = [Int](), sets = [Int: [Item]]()
         for item in list {
-            guard let group = groups[item.path] else { continue }
+            guard let group = groups[item.path], matches(item) else { continue }
             if sets[group] == nil { order.append(group) }
             sets[group, default: []].append(item)
         }

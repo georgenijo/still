@@ -41,6 +41,14 @@ extension Library {
         new[keyPath: part] = abs(value) < 0.02 ? 0 : max(-1, min(1, value))
         commit([(item, new)])
     }
+    /// Sets light and contrast from the photo itself. Color, crop and rotation stay as they are.
+    func autoAdjust() {
+        guard let item = current, let photo, !photo.preview, let auto = Auto.adjust(photo) else { return }
+        var new = edit(item)
+        new.exposure = auto.exposure; new.contrast = auto.contrast; new.highlights = auto.highlights; new.shadows = auto.shadows
+        if new == edit(item) { return say("This one already looks balanced") }
+        commit([(item, new)])
+    }
     func rotate(_ by: Int) {
         if let rect = draft { var turned = Edits(crop: rect); turned.turn(by); draft = turned.crop }
         commit(targets.map { item in var new = edit(item); new.turn(by); return (item, new) })
@@ -174,6 +182,49 @@ enum Export {
     }
 }
 
+enum Auto {
+    /// Brightness at the given shares of the photo, from darkest to brightest, 0 to 1.
+    static func levels(_ photo: Photo, _ shares: [Double]) -> [Float]? {
+        guard let surface = photo.levels.last as? IOSurface else { return nil }
+        var counts = [Int](repeating: 0, count: 256), total = 0
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let step = max(1, min(surface.width, surface.height) / 400)
+        for y in stride(from: 0, to: surface.height, by: step) {
+            let line = surface.baseAddress.advanced(by: y * surface.bytesPerRow).assumingMemoryBound(to: UInt8.self)
+            for x in stride(from: 0, to: surface.width, by: step) {
+                let p = line + x * 4
+                counts[(Int(p[2]) * 54 + Int(p[1]) * 183 + Int(p[0]) * 19) >> 8] += 1
+                total += 1
+            }
+        }
+        return shares.map { share in
+            var left = Int(Double(total) * share), i = 0
+            while i < 255 && left >= counts[i] { left -= counts[i]; i += 1 }
+            return Float(i) / 255
+        }
+    }
+    static func adjust(_ photo: Photo) -> Edits? {
+        guard let found = levels(photo, [0.05, 0.1, 0.5, 0.95, 0.99]) else { return nil }
+        let (low, dark, middle, high, top) = (found[0], found[1], found[2], found[3], found[4])
+        // Nothing to go on in a blank frame.
+        guard top - low > 0.04 else { return Edits.none }
+        func light(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        var edits = Edits()
+        // Move the middle most of the way to a normal brightness, without burning out what is already bright.
+        let wanted = log2(light(0.46) / max(0.002, light(middle))) * 0.6, room = log2(light(0.98) / max(0.002, light(top))) + 0.25
+        edits.exposure = max(-0.5, min(0.6, min(wanted, max(0, room)) / 2))
+        // Close enough to balanced already.
+        if abs(edits.exposure) < 0.1 { edits.exposure = 0 }
+        edits.shadows = max(0, min(0.35, (0.12 - dark) * 3))
+        edits.highlights = -max(0, min(0.4, (high - 0.93) * 6))
+        edits.contrast = max(0, min(0.35, 0.6 - (high - low)))
+        // Changes too small to see are left out.
+        for part in [\Edits.exposure, \.shadows, \.highlights, \.contrast] { edits[keyPath: part] = abs(edits[keyPath: part]) < 0.05 ? 0 : (edits[keyPath: part] * 100).rounded() / 100 }
+        return edits
+    }
+}
+
 enum Crop {
     static let least: CGFloat = 0.05
 
@@ -295,6 +346,7 @@ struct EditPanel: View {
                 HStack {
                     Text("Edit").font(.system(size: 14, weight: .semibold))
                     Spacer()
+                    Button("Auto") { lib.autoAdjust() }.controlSize(.small).help("Balance the light (A)")
                     Button("Reset") { lib.resetEdits() }.controlSize(.small).disabled(edits == .none)
                 }
                 slider("Exposure", \.exposure)
