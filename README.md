@@ -14,7 +14,7 @@ A minimal photo viewer for macOS. Pick a drive or folder and browse its photos i
 
 Press P to pick a photo or X to reject it, and Still moves to the next one. Press the same key again, or U, to clear a mark, and ⌘Z to undo. In the grid, marks apply to everything selected.
 
-Use the folder menu or ⌘1 to ⌘4 to show all photos, picks, rejects or unmarked ones. When you're done, show the rejects and choose **Move all to Trash**.
+Use the folder menu or ⌘1 to ⌘4 to show all photos, picks, rejects or unmarked ones. Once you've rejected something, a red **Trash rejects** button appears at the top. It asks first, and can show you the rejects before you decide.
 
 Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer/marks.json`, and nothing is written to your cards or drives. They follow photos you rename or move in Still, but not ones you change in Finder.
 

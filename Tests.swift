@@ -1461,6 +1461,12 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
     lib.select(1)
     await settle()
     snapshot("marked")
+    let frame = app.window.frame
+    app.window.setFrame(CGRect(origin: frame.origin, size: CGSize(width: 1000, height: 650)), display: true)
+    await settle()
+    snapshot("marked-wide")
+    app.window.setFrame(frame, display: true)
+    await settle()
 
     // Filters: a photo that stops matching leaves, and the next takes its place.
     lib.show(.unmarked)
