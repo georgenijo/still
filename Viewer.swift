@@ -24,10 +24,28 @@ struct Tool: View {
     }
 }
 
+/// Always in view once something is rejected, so clearing the rejects needs no hunting.
+struct TrashRejects: View {
+    @ObservedObject var lib: Library
+    let short: Bool
+    @State private var over = false
+    var body: some View {
+        let count = lib.rejects.formatted(), all = "Move \(lib.rejects == 1 ? "1 reject" : "all \(count) rejects") to the Trash…"
+        Button { lib.trashRejects() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "trash.fill").font(.system(size: 11))
+                Text(short ? count : "Trash \(count) \(lib.rejects == 1 ? "reject" : "rejects")…").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+            }.fixedSize().padding(.horizontal, 10).frame(height: 32)
+                .background(ruby.opacity(over ? 0.95 : 0.75), in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { over = $0 }.disabled(lib.busy).help(all).accessibilityLabel(all)
+    }
+}
+
 struct Header: View {
     @ObservedObject var lib: Library
     @State private var over = false
-    var body: some View {
+    var body: some View { GeometryReader { bar(wide: $0.size.width >= 940) }.frame(height: 54) }
+    private func bar(wide: Bool) -> some View {
         ZStack {
             if let file = lib.current {
                 VStack(spacing: 2) {
@@ -35,7 +53,7 @@ struct Header: View {
                         .lineLimit(1).truncationMode(.middle)
                     Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : lib.comparing ? "Comparing \(photoCount(lib.selected.count))" : "\(lib.index+1) of \(lib.files.count)\(lib.edits[file] == nil ? "" : "  ·  Edited")")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                }.padding(.horizontal, 328)
+                }.padding(.horizontal, wide && lib.rejects > 0 ? 396 : 328)
             } else { Text("Still").fontWeight(.semibold) }
             HStack(spacing: 4) {
                 Menu {
@@ -77,6 +95,7 @@ struct Header: View {
                         .background(.white.opacity(over ? 0.1 : 0.05), in: RoundedRectangle(cornerRadius: 9))
                 }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                     .frame(maxWidth: 164, alignment: .leading).onHover { over = $0 }.help("Choose a drive or folder (⌘O)")
+                if lib.rejects > 0 { TrashRejects(lib: lib, short: !wide).padding(.leading, 4) }
                 Spacer()
                 if lib.skipped > 0 {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(honey)
@@ -244,9 +263,6 @@ struct FilterBar: View {
             }
             Text(summary).monospacedDigit().foregroundStyle(.secondary)
             Spacer()
-            if lib.filter == .rejects && lib.rejects > 0 {
-                Button("Move all to Trash…") { lib.trashRejects() }.disabled(lib.busy)
-            }
             if lib.filter == .similar && !lib.files.isEmpty && lib.analysis == nil {
                 Button("Reject all but the sharpest") { lib.keepSharpest() }.help("Marks the others in each group. Nothing is deleted.")
             }

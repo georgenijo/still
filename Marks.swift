@@ -160,7 +160,10 @@ extension Library {
             alert.informativeText = "This includes every reject in \(name) and its subfolders. You can undo it until you quit Still."
             alert.addButton(withTitle: "Move to Trash")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            if filter != .rejects || find != nil { alert.addButton(withTitle: "Show Rejects") }
+            let answer = alert.runModal()
+            if answer == .alertThirdButtonReturn { search(nil); show(.rejects) }
+            guard answer == .alertFirstButtonReturn else { return }
         }
         trash(items)
     }
