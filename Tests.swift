@@ -395,10 +395,12 @@ func runTests(_ lib: Library) {
 
         }
 
+        await checkStrip(app, lib, folder, snapshot)
+
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, filmstrip, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -1540,4 +1542,64 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
     lib.undos = []
     lib.open(folder)
     await settle()
+}
+
+/// The filmstrip keeps the current photo in view in a folder much longer than the window is wide.
+@MainActor private func checkStrip(_ app: StillApp, _ lib: Library, _ samples: URL, _ snapshot: (String) -> Void) async {
+    func nap(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+    let many = samples.deletingLastPathComponent().appendingPathComponent("Many")
+    try? FileManager.default.removeItem(at: many)
+    try! FileManager.default.createDirectory(at: many, withIntermediateDirectories: true)
+    for i in 1...213 {
+        try! FileManager.default.copyItem(at: samples.appendingPathComponent("Frame \(i % 24 + 1).jpg"), to: many.appendingPathComponent(String(format: "DSC%05d.JPG", i)))
+    }
+    func check(_ what: String, line: UInt = #line) {
+        let strip = findAll(ThumbCollection.self, app.window.contentView!).first!, scroll = strip.enclosingScrollView!
+        let seen = scroll.contentView.bounds, cell = (strip.collectionViewLayout as! UniformLayout).frame(lib.index)
+        precondition(seen.minX <= cell.minX && seen.maxX >= cell.maxX, "\(what): photo \(lib.index) at \(cell.minX), strip shows \(seen.minX) to \(seen.maxX)", line: line)
+        precondition(!scroll.hasHorizontalScroller && !scroll.hasVerticalScroller, "\(what): scroll bar", line: line)
+    }
+    let size = app.window.contentView!.frame.size
+    app.window.setContentSize(CGSize(width: 1000, height: 559))
+    lib.open(many)
+    for _ in 0..<50 where lib.files.count != 213 || lib.busy { await nap(100) }
+    precondition(lib.files.count == 213)
+    lib.select(0)
+    await nap(200)
+    check("start")
+    for i in 1...18 {
+        _ = i % 3 == 0 ? app.handle(0, "x") : app.handle(124, "")
+        await nap(30)
+        check("step \(i)")
+    }
+    precondition(lib.index == 18 && lib.rejects == 6)
+    await nap(300)
+    snapshot("strip")
+    _ = app.handle(123, "")
+    await nap(100)
+    check("back")
+    lib.select(212)
+    await nap(200)
+    check("last")
+    _ = app.handle(124, "")
+    await nap(200)
+    check("around to the first")
+    lib.select(100)
+    lib.toggleGrid()
+    await nap(300)
+    lib.toggleGrid()
+    await nap(300)
+    check("from the grid")
+    app.window.setContentSize(CGSize(width: 1100, height: 600))
+    await nap(300)
+    check("resized")
+    lib.show(.unmarked)
+    await nap(300)
+    check("filtered")
+    lib.show(.all)
+    await nap(300)
+    check("all again")
+    for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
+    lib.marks.flush()
+    app.window.setContentSize(size)
 }

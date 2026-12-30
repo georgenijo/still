@@ -52,6 +52,8 @@ final class UniformLayout: NSCollectionViewLayout {
         return low..<max(low, min(b * columns, count))
     }
     override var collectionViewContentSize: NSSize { content }
+    /// NSCollectionView asks for this by name. Without it, it assumes vertical and keeps the strip as narrow as the window, so it can't scroll.
+    @objc var scrollDirection: NSCollectionView.ScrollDirection { strip ? .horizontal : .vertical }
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
         items(in: rect).compactMap { layoutAttributesForItem(at: IndexPath(item: $0, section: 0)) }.filter { $0.frame.intersects(rect) }
     }
@@ -188,6 +190,13 @@ final class ThumbCollection: NSCollectionView {
     }
 }
 
+/// NSCollectionView turns scroll bars on by itself, and in the filmstrip they would cover the thumbnails.
+final class ThumbScroll: NSScrollView {
+    var bare = false
+    override var hasHorizontalScroller: Bool { get { super.hasHorizontalScroller } set { super.hasHorizontalScroller = newValue && !bare } }
+    override var hasVerticalScroller: Bool { get { super.hasVerticalScroller } set { super.hasVerticalScroller = newValue && !bare } }
+}
+
 /// The filmstrip and the grid. Both recycle a screenful of native cells.
 struct Thumbs: NSViewRepresentable {
     @ObservedObject var lib: Library
@@ -202,7 +211,7 @@ struct Thumbs: NSViewRepresentable {
     final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
         let lib: Library
         let strip: Bool
-        let scroll = NSScrollView()
+        let scroll = ThumbScroll()
         let view = ThumbCollection()
         let layout: UniformLayout
         private var version = -1
@@ -230,6 +239,7 @@ struct Thumbs: NSViewRepresentable {
             view.register(Cell.self, forItemWithIdentifier: Cell.id)
             view.setDraggingSourceOperationMask(.copy, forLocal: false)
             view.setDraggingSourceOperationMask([], forLocal: true)
+            scroll.bare = strip
             scroll.documentView = view
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = !strip
