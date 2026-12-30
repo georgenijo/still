@@ -61,6 +61,9 @@ struct Header: View {
                     if let folder = lib.root {
                         Button("Rescan folder") { lib.open(folder) }
                     }
+                    if !lib.all.isEmpty { Button("Copy keepers to…") { lib.askKeep() }.disabled(lib.busy) }
+                    if let drive = lib.drive { Button("Eject \(FileManager.default.displayName(atPath: drive.path))") { lib.eject() } }
+                    Divider()
                     Picker("Sort by", selection: Binding(get: { lib.order }, set: { lib.sort(by: $0) })) {
                         ForEach(Order.allCases, id: \.self) { Text($0.rawValue) }
                     }
@@ -233,6 +236,9 @@ struct ToastView: View {
             HStack(spacing: 14) {
                 if toast.problem { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(honey) }
                 Text(toast.text).lineLimit(3)
+                if toast.stop {
+                    Button("Stop") { lib.brake?.pull() }.buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(honey)
+                }
                 if toast.undo {
                     Button("Undo") { lib.undo() }.buttonStyle(.plain).fontWeight(.semibold).foregroundStyle(honey).help("Undo (⌘Z)")
                 }
@@ -263,6 +269,9 @@ struct FilterBar: View {
             }
             Text(summary).monospacedDigit().foregroundStyle(.secondary)
             Spacer()
+            if lib.filter == .picks && !lib.files.isEmpty {
+                Button("Copy picks to…") { lib.askKeep() }.disabled(lib.busy)
+            }
             if lib.filter == .similar && !lib.files.isEmpty && lib.analysis == nil {
                 Button("Reject all but the sharpest") { lib.keepSharpest() }.help("Marks the others in each group. Nothing is deleted.")
             }

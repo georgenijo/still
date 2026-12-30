@@ -396,11 +396,12 @@ func runTests(_ lib: Library) {
         }
 
         await checkStrip(app, lib, folder, snapshot)
+        await checkCard(app, lib, folder, finish, snapshot)
 
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, filmstrip, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, filmstrip, copying keepers, ejecting, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -1572,6 +1573,18 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
         await nap(30)
         check("step \(i)")
     }
+    // A mouse wheel moves along the strip without changing the photo.
+    let scroll = findAll(ThumbScroll.self, app.window.contentView!).first { $0.bare }!, before = scroll.contentView.bounds.minX
+    func wheel(_ lines: Int32) { scroll.scrollWheel(with: NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)!)!) }
+    wheel(-5)
+    precondition(scroll.contentView.bounds.minX > before && lib.index == 18, "wheel \(before) to \(scroll.contentView.bounds.minX)")
+    wheel(500)
+    precondition(scroll.contentView.bounds.minX == 0)
+    lib.step(1)
+    await nap(100)
+    lib.step(-1)
+    await nap(100)
+    check("after the wheel")
     precondition(lib.index == 18 && lib.rejects == 6)
     await nap(300)
     snapshot("strip")
@@ -1602,4 +1615,95 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
     for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
     lib.marks.flush()
     app.window.setContentSize(size)
+}
+
+@MainActor private func checkCard(_ app: StillApp, _ lib: Library, _ samples: URL, _ finish: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    let fm = FileManager.default, base = samples.deletingLastPathComponent()
+    let card = base.appendingPathComponent("Card"), kept = base.appendingPathComponent("Kept")
+    for folder in [card, kept] { try? fm.removeItem(at: folder) }
+    try! fm.createDirectory(at: card.appendingPathComponent("B"), withIntermediateDirectories: true)
+    try! fm.createDirectory(at: kept, withIntermediateDirectories: true)
+    let noon = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12))!
+    func put(_ name: String, _ frame: Int, _ days: Double) {
+        let to = card.appendingPathComponent(name)
+        try! fm.copyItem(at: samples.appendingPathComponent("Frame \(frame).jpg"), to: to)
+        try! fm.setAttributes([.modificationDate: noon.addingTimeInterval(days * 86400)], ofItemAtPath: to.path)
+    }
+    // Two photos share a name, as when a camera's counter starts over.
+    put("1.jpg", 1, 0); put("2.jpg", 2, 0); put("3.jpg", 3, 1); put("4.jpg", 4, 1); put("B/1.jpg", 5, 1)
+    try! Data("edit".utf8).write(to: card.appendingPathComponent("2.xmp"))
+    func list(_ folder: URL) -> [String] { (fm.enumerator(atPath: folder.path)!.allObjects as! [String]).filter { $0.contains(".") && !$0.hasPrefix("._") }.sorted() }
+    func data(_ url: URL) -> Data { try! Data(contentsOf: url) }
+    func open(_ folder: URL) async {
+        lib.open(folder)
+        for _ in 0..<100 where lib.busy { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+    await open(card)
+    precondition(lib.all.count == 5)
+    func item(_ name: String) -> Item { lib.all.first { $0.path.hasSuffix("/Card/" + name) }! }
+    lib.apply(.pick, to: [item("1.jpg"), item("2.jpg")])
+    lib.apply(.reject, to: [item("4.jpg")])
+    precondition(lib.keepers(.picks).count == 2 && lib.keepers(.unrejected).count == 4)
+
+    lib.keep(lib.keepers(.picks), in: kept.path, byDay: false)
+    precondition(lib.toast?.stop == true)
+    await finish()
+    precondition(list(kept) == ["1.jpg", "2.jpg", "2.xmp"], "\(list(kept))")
+    precondition(lib.toast?.text.hasPrefix("Copied 2 photos and 1 matching file to Kept") == true && lib.toast?.stop == false, lib.toast?.text ?? "")
+    // Again, with more this time: only what's missing is copied, and the shared name gets a number.
+    lib.keep(lib.keepers(.unrejected), in: kept.path, byDay: false)
+    await finish()
+    precondition(list(kept) == ["1 2.jpg", "1.jpg", "2.jpg", "2.xmp", "3.jpg"], "\(list(kept))")
+    precondition(data(kept.appendingPathComponent("1 2.jpg")) == data(card.appendingPathComponent("B/1.jpg")))
+    precondition(data(kept.appendingPathComponent("1.jpg")) == data(card.appendingPathComponent("1.jpg")))
+    precondition(lib.toast?.text.hasSuffix("2 were already there.") == true, lib.toast?.text ?? "")
+    lib.keep(lib.keepers(.unrejected), in: kept.path, byDay: false)
+    await finish()
+    precondition(list(kept).count == 5 && lib.toast?.text == "All 4 photos already in Kept", lib.toast?.text ?? "")
+    // Same name, size and time but different content is a different photo.
+    var changed = data(kept.appendingPathComponent("3.jpg"))
+    changed[changed.count / 2] ^= 1
+    let date = try! fm.attributesOfItem(atPath: kept.appendingPathComponent("3.jpg").path)[.modificationDate]!
+    try! changed.write(to: kept.appendingPathComponent("3.jpg"))
+    try! fm.setAttributes([.modificationDate: date], ofItemAtPath: kept.appendingPathComponent("3.jpg").path)
+    lib.keep([item("3.jpg")], in: kept.path, byDay: false)
+    await finish()
+    precondition(data(kept.appendingPathComponent("3.jpg")) == changed && data(kept.appendingPathComponent("3 2.jpg")) == data(card.appendingPathComponent("3.jpg")))
+
+    let days = kept.appendingPathComponent("Days")
+    try! fm.createDirectory(at: days, withIntermediateDirectories: true)
+    lib.keep(lib.keepers(.unrejected), in: days.path, byDay: true)
+    await finish()
+    precondition(list(days) == ["2026-03-09/1.jpg", "2026-03-09/2.jpg", "2026-03-09/2.xmp", "2026-03-10/1.jpg", "2026-03-10/3.jpg"], "\(list(days))")
+    // Stopped before it starts, nothing is written.
+    let none = kept.appendingPathComponent("None")
+    try! fm.createDirectory(at: none, withIntermediateDirectories: true)
+    lib.keep(lib.keepers(.unrejected), in: none.path, byDay: false)
+    lib.brake?.pull()
+    await finish()
+    precondition(list(none).isEmpty || lib.toast?.text.hasPrefix("Stopped after") == true, "\(list(none)) \(lib.toast?.text ?? "")")
+    precondition(lib.brake == nil && lib.all.count == 5 && list(card).count == 6)
+    lib.show(.picks)
+    try? await Task.sleep(for: .milliseconds(300))
+    snapshot("picks")
+    lib.show(.all)
+    for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
+    lib.marks.flush()
+
+    // Only when the tests run on a drive of their own.
+    if base.path.hasPrefix("/Volumes/") {
+        precondition(lib.drive?.path == base.path, "drive \(lib.drive?.path ?? "none")")
+        let held = FileHandle(forReadingAtPath: card.appendingPathComponent("1.jpg").path)!
+        lib.eject()
+        await finish()
+        for _ in 0..<100 where lib.busy { try? await Task.sleep(for: .milliseconds(50)) }
+        precondition(lib.all.count == 5 && lib.toast?.problem == true, "still in use: \(lib.toast?.text ?? "")")
+        try! held.close()
+        lib.eject()
+        await finish()
+        precondition(lib.root == nil && lib.all.isEmpty && lib.toast?.problem == false && !fm.fileExists(atPath: card.path), "eject: \(lib.toast?.text ?? "")")
+        print("Ejected the test drive")
+    } else {
+        precondition(lib.drive == nil)
+    }
 }

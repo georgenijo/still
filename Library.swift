@@ -236,6 +236,10 @@ final class Library: ObservableObject {
     var pending: Task<Void, Never>?
     var undos = [Undo]()
     var toastTask: Task<Void, Never>?
+    /// Stops the copy that is running, see Card.swift.
+    var brake: Brake?
+    /// The external drive the folder is on, if any.
+    @Published private(set) var drive: URL?
 
     var current: Item? { files.indices.contains(index) ? files[index] : nil }
     var name: String { root.map { FileManager.default.displayName(atPath: $0.path) } ?? "Choose folder" }
@@ -300,6 +304,7 @@ final class Library: ObservableObject {
         fresh = [:]
         if !rescan {
             root = folder
+            drive = (try? folder.resourceValues(forKeys: [.volumeURLKey]))?.volume.flatMap { $0.path.hasPrefix("/Volumes/") ? $0 : nil }
             message = nil
             skipped = 0
             grid = false
@@ -345,6 +350,27 @@ final class Library: ObservableObject {
                 } else { replace(list, showing: current?.path, selecting: chosen) }
             }
         }
+    }
+    /// Lets go of the folder and everything being read from it.
+    func close() {
+        scanTask?.cancel()
+        stopAnalysis()
+        stopPlaying()
+        cancelLoads()
+        steps += 1
+        root = nil
+        drive = nil
+        busy = false
+        message = nil
+        skipped = 0
+        grid = false
+        comparing = false
+        filter = .all
+        find = nil
+        groups = [:]
+        sharpest = []
+        blurry = []
+        replace([], showing: nil)
     }
     func sort(by new: Order) {
         order = new
