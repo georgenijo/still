@@ -193,6 +193,14 @@ final class ThumbCollection: NSCollectionView {
 /// NSCollectionView turns scroll bars on by itself, and in the filmstrip they would cover the thumbnails.
 final class ThumbScroll: NSScrollView {
     var bare = false
+    /// A mouse wheel only turns up and down, so in the filmstrip that moves along it.
+    override func scrollWheel(with event: NSEvent) {
+        guard bare, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), let document = documentView else { return super.scrollWheel(with: event) }
+        let by = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 30)
+        let x = max(0, min(contentView.bounds.minX - by, document.frame.width - contentView.bounds.width))
+        contentView.scroll(to: CGPoint(x: x, y: 0))
+        reflectScrolledClipView(contentView)
+    }
     override var hasHorizontalScroller: Bool { get { super.hasHorizontalScroller } set { super.hasHorizontalScroller = newValue && !bare } }
     override var hasVerticalScroller: Bool { get { super.hasVerticalScroller } set { super.hasVerticalScroller = newValue && !bare } }
 }

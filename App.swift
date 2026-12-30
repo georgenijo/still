@@ -189,6 +189,9 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         command(file,"Rescan Folder",#selector(reload),"r")
         command(file,"Show in Finder",#selector(reveal(_:)),"j")
         file.addItem(.separator())
+        command(file,"Copy Keepers to…",#selector(copyKeepers),"k")
+        command(file,"Eject Drive",#selector(eject),"")
+        file.addItem(.separator())
         file.addItem(withTitle:"Close", action:#selector(NSWindow.performClose(_:)), keyEquivalent:"w")
         file.addItem(.separator())
         for item in actions() { file.addItem(item) }
@@ -307,6 +310,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(copyEdits): return lib.current.map { lib.edits[$0] != nil } ?? false
         case #selector(pasteEdits): return lib.copiedEdits != nil && !lib.targets.isEmpty
         case #selector(resetEdits): return lib.targets.contains { lib.edits[$0] != nil }
+        case #selector(copyKeepers): return !lib.all.isEmpty && !lib.busy
+        case #selector(eject): return lib.drive != nil
         case #selector(trashRejects): return lib.rejects > 0 && !lib.busy
         case #selector(setFilter(_:)):
             item.state = item.representedObject as? String == lib.filter.rawValue ? .on : .off
@@ -322,6 +327,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func undoLast() { lib.undo() }
     @objc func copy(_ sender: Any?) { lib.copyFiles(items(sender)) }
     @objc func selectAll(_ sender: Any?) { lib.selectAll() }
+    @objc func copyKeepers() { lib.askKeep() }
+    @objc func eject() { lib.eject() }
     @objc func choose() { lib.choose() }
     @objc func reload() { if let folder = lib.root { lib.open(folder) } }
     @objc func reveal(_ sender: Any?) { lib.reveal(items(sender)) }

@@ -18,6 +18,12 @@ Use the folder menu or ⌘1 to ⌘4 to show all photos, picks, rejects or unmark
 
 Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer/marks.json`, and nothing is written to your cards or drives. They follow photos you rename or move in Still, but not ones you change in Finder.
 
+## Finishing a card
+
+Choose **Copy keepers to…** from the folder menu, or press ⌘K, to copy your picks, or everything you didn't reject, to a folder. Still can put each day in its own folder. Photos already copied there are skipped, so it's safe to run again after adding more to the card. The originals stay where they are.
+
+**Eject**, in the same menu, lets go of the card and tells you when it can be unplugged.
+
 ## Slideshow
 
 Press S to fill the screen with a slideshow of the photos you're showing. Space pauses, the arrow keys move, P and X still mark, and Esc ends it. Choose 3, 5 or 10 seconds per photo in the View menu.
@@ -91,6 +97,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | ⌘Z | Undo |
 | ⌘E | Rename |
 | ⇧⌘M, ⇧⌘C | Move to or copy to a folder |
+| ⌘K | Copy keepers to a folder |
 | ⌘C | Copy |
 | ⌘A | Select all in the grid |
 | F | Full screen |

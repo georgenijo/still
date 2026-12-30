@@ -5,6 +5,8 @@ struct Toast: Equatable {
     var text: String
     var undo = false
     var problem = false
+    /// Offers to stop what is running.
+    var stop = false
 }
 
 /// A finished action, as the moves that would reverse it.
@@ -233,6 +235,58 @@ enum FileWork {
             while unit.all.contains(where: { Stamp(renamed($0, old, new, in: dir)) != nil }) { new = "\(old) \(n)"; n += 1 }
             return { [new] in renamed($0, old, new, in: dir) }
         }
+    }
+    /// Copies into `root`, or a folder per day inside it. Returns what was copied and how many photos were already there.
+    static func keep(_ paths: [String], in root: String, byDay: Bool, brake: Brake, tick: @Sendable (Int) -> Void) -> (Outcome, had: Int) {
+        var out = Outcome(), had = 0, seen = 0, todo = [(Unit, [(from: String, to: String)])](), claimed = Set<String>()
+        // Settle every name first, so the space needed is known before anything is written.
+        for unit in units(paths) {
+            if brake.on { return (out, had) }
+            let dir = byDay ? (root as NSString).appendingPathComponent(day(unit.photos[0])) : root
+            let old = (name(unit.photos[0]) as NSString).deletingPathExtension
+            var new = old, n = 2, left = [(from: String, to: String)]()
+            while true {
+                let pairs = unit.all.map { (from: $0, to: renamed($0, old, new, in: dir)) }
+                left = pairs.filter { Stamp($0.to) == nil }
+                if pairs.allSatisfy({ pair in !claimed.contains(pair.to.lowercased()) && (left.contains { $0.to == pair.to } || same(pair.from, pair.to)) }) {
+                    claimed.formUnion(pairs.map { $0.to.lowercased() })
+                    break
+                }
+                new = "\(old) \(n)"
+                n += 1
+            }
+            had += unit.photos.count { photo in !left.contains { $0.from == photo } }
+            if !left.isEmpty { todo.append((unit, left)) }
+        }
+        let bytes = todo.reduce(Int64(0)) { $0 + $1.1.reduce(Int64(0)) { $0 + (Stamp($1.from)?.size ?? 0) } }
+        if let free = room(root), bytes > free {
+            func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+            out.failed = [(root, "Not enough space. This needs \(size(bytes)) and \(size(free)) is free.")]
+            return (out, had)
+        }
+        for (at, (unit, files)) in todo.enumerated() {
+            if brake.on { break }
+            var done = [Move]()
+            do {
+                try FileManager.default.createDirectory(atPath: folder(files[0].to), withIntermediateDirectories: true)
+                for file in files {
+                    try copy(file.from, to: file.to)
+                    done.append(Move(from: file.from, to: file.to))
+                }
+                out.moves += done
+            } catch {
+                done.forEach { unlink($0.to) }
+                out.failed += unit.photos.map { ($0, error.localizedDescription) }
+                // With a drive gone, the rest would only fail one by one.
+                if Stamp(root) == nil || Stamp(unit.photos[0]) == nil {
+                    out.failed += todo[(at + 1)...].flatMap(\.0.photos).map { ($0, error.localizedDescription) }
+                    break
+                }
+            }
+            seen += unit.photos.count
+            tick(had + seen)
+        }
+        return (out, had)
     }
     static func rename(_ path: String, to new: String) -> Outcome {
         place(units([path], wholeName: true)) { unit in
