@@ -23,6 +23,8 @@ struct Photo: @unchecked Sendable {
     var damaged = false
     /// Has several frames meant to be played.
     var moves = false
+    /// How long a video runs.
+    var seconds: Double?
 
     /// Size on screen, after orientation.
     var size: CGSize { orientation > 4 ? CGSize(width: height, height: width) : CGSize(width: width, height: height) }
@@ -138,6 +140,7 @@ struct Photo: @unchecked Sendable {
 
     /// Decodes at native resolution. Resampling costs several times more than the decode, so the GPU scales instead.
     static func full(_ path: String) -> Photo? {
+        if Scan.isVideo((path as NSString).pathExtension) { return video(path) }
         // Reading common formats in one go is quicker than letting ImageIO fetch pieces.
         let ext = (path as NSString).pathExtension.lowercased()
         let whole = ["jpg", "jpeg", "heic", "heif", "png"].contains(ext) ? try? Data(contentsOf: URL(fileURLWithPath: path)) : nil
@@ -182,7 +185,8 @@ struct Photo: @unchecked Sendable {
     }
 
     static func small(_ path: String, limit: Int) -> CGImage? {
-        source(path).flatMap { thumbnail($0, limit) }
+        if Scan.isVideo((path as NSString).pathExtension) { return poster(path, limit: limit)?.image }
+        return source(path).flatMap { thumbnail($0, limit) }
     }
 
     private static func hasPreview(_ src: CGImageSource) -> Bool {
@@ -194,6 +198,7 @@ struct Photo: @unchecked Sendable {
 
     /// The tiny preview cameras store in the file header. Reading it avoids the whole file, which matters on slow cards.
     static func embedded(_ path: String) -> Photo? {
+        if Scan.isVideo((path as NSString).pathExtension) { return nil }
         // Without a real embedded preview ImageIO may decode the whole photo here, which `small` does and saves.
         let camera = UTType(filenameExtension: (path as NSString).pathExtension)?.conforms(to: .rawImage) == true
         guard let src = source(path), camera || hasPreview(src), let image = CGImageSourceCreateThumbnailAtIndex(src, 0, [

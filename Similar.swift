@@ -95,7 +95,7 @@ extension Library {
             var read = 0
             // More photos may arrive while a slow drive is still being scanned.
             while !Task.isCancelled {
-                let missing = all.filter { looks[$0.id] == nil && !unseen.contains($0.id) }
+                let missing = all.filter { !$0.isVideo && looks[$0.id] == nil && !unseen.contains($0.id) }
                 if missing.isEmpty && !busy { break }
                 if missing.isEmpty { try? await Task.sleep(for: .milliseconds(100)); continue }
                 read += missing.count

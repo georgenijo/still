@@ -49,7 +49,7 @@ extension Library {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "Copy Here"
-        panel.message = "Copy photos from \(name) to…" + (rest.contains { edits[$0] != nil } ? "\nThese are the original files. Export a photo to include its edits." : "")
+        panel.message = "Copy photos and videos from \(name) to…" + (rest.contains { edits[$0] != nil } ? "\nThese are the original files. Export a photo to include its edits." : "")
         let which = NSPopUpButton()
         which.addItem(withTitle: "Picks (\(picked.count.formatted()))")
         which.addItem(withTitle: "Everything not rejected (\(rest.count.formatted()))")
@@ -80,24 +80,24 @@ extension Library {
         let title = FileManager.default.displayName(atPath: folder)
         self.brake = brake
         toastTask?.cancel()
-        toast = Toast(text: "Copying \(photoCount(paths.count))…", stop: true)
+        toast = Toast(text: "Copying \(photoCount(paths))…", stop: true)
         let tick: @Sendable (Int) -> Void = { n in
             Task { @MainActor in
                 guard self.brake === brake, !brake.on else { return }
                 self.toastTask?.cancel()
-                self.toast = Toast(text: "Copying \(n.formatted()) of \(photoCount(paths.count))…", stop: true)
+                self.toast = Toast(text: "Copying \(n.formatted()) of \(photoCount(paths))…", stop: true)
             }
         }
         perform({ FileWork.keep(paths, in: folder, byDay: byDay, brake: brake, tick: tick) }) { [self] out, had in
             if self.brake === brake { self.brake = nil }
             insert(out.moves.map(\.to), focus: false)
             if let first = out.failed.first {
-                let more = out.failed.count > 1 ? " (\(out.failed.count.formatted()) photos not copied)" : ""
+                let more = out.failed.count > 1 ? " (\(photoCount(out.failed.map(\.path))) not copied)" : ""
                 return say(first.reason + more, problem: true)
             }
             let there = had == 0 ? "" : had == 1 ? " 1 was already there." : " \(had.formatted()) were already there."
-            if brake.on { say("Stopped after copying \(photoCount(out.photos.count)) to \(title).\(there)") }
-            else if out.moves.isEmpty { say("All \(photoCount(had)) already in \(title)") }
+            if brake.on { say("Stopped after copying \(photoCount(out.photos.map(\.from))) to \(title).\(there)") }
+            else if out.moves.isEmpty { say(had == 1 ? "Already in \(title)" : "All \(had.formatted()) are already in \(title)") }
             else { say("Copied \(out.summary) to \(title)" + (there.isEmpty ? "" : "." + there)) }
         }
     }

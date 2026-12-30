@@ -11,7 +11,7 @@ extension Library {
 
     /// Saves new edits, undone in one step. A slider being dragged counts as a single step.
     func commit(_ changes: [(item: Item, edits: Edits)]) {
-        let changes = changes.filter { edit($0.item) != $0.edits }
+        let changes = changes.filter { !$0.item.isVideo && edit($0.item) != $0.edits }
         guard !changes.isEmpty else { return }
         if !(sliding && slideSaved) {
             undos.append(Undo(verb: "Edit", moves: [], edits: changes.map { ($0.item.path, edits.entries[$0.item.path]) }))
@@ -43,6 +43,7 @@ extension Library {
     }
     /// Sets light and contrast from the photo itself. Color, crop and rotation stay as they are.
     func autoAdjust() {
+        if refusesEdits() { return }
         guard let item = current, let photo, !photo.preview, let auto = Auto.adjust(photo) else { return }
         var new = edit(item)
         new.exposure = auto.exposure; new.contrast = auto.contrast; new.highlights = auto.highlights; new.shadows = auto.shadows
@@ -50,6 +51,7 @@ extension Library {
         commit([(item, new)])
     }
     func rotate(_ by: Int) {
+        if refusesEdits() { return }
         if let rect = draft { var turned = Edits(crop: rect); turned.turn(by); draft = turned.crop }
         commit(targets.map { item in var new = edit(item); new.turn(by); return (item, new) })
     }
@@ -64,13 +66,14 @@ extension Library {
     }
     /// Pastes the look. Each photo keeps its own crop and rotation.
     func pasteEdits() {
-        guard let look = copiedEdits, !targets.isEmpty else { return }
-        let items = targets
+        guard let look = copiedEdits, !targets.isEmpty, !refusesEdits() else { return }
+        let items = targets.filter { !$0.isVideo }
         commit(items.map { item in var new = look; let old = edit(item); new.turns = old.turns; new.crop = old.crop; new.tilt = old.tilt; return (item, new) })
         say("Pasted edits to \(photoCount(items.count))", undo: true)
     }
     func toggleEditing() {
         guard current != nil else { return }
+        if !(editing && !grid) && refusesEdits() { return }
         stopPlaying()
         if grid { openSelected(); editing = true } else { if comparing { stopComparing(toGrid: false) }; editing.toggle() }
         draft = nil
@@ -80,7 +83,9 @@ extension Library {
     // MARK: Crop
 
     func beginCrop() {
-        guard let item = current, photo != nil else { return }
+        guard let item = current, photo != nil, !refusesEdits() else { return }
+        // A video can be the one on screen with photos selected too.
+        if item.isVideo { return }
         stopPlaying()
         if grid { openSelected() }
         if comparing { stopComparing(toGrid: false) }
@@ -113,7 +118,8 @@ extension Library {
 
     func askExport(_ chosen: [Item]? = nil) {
         // Taken before the panel opens. The list can change behind it.
-        let items = chosen ?? targets
+        let all = chosen ?? targets, items = all.filter { !$0.isVideo }
+        if !all.isEmpty && items.isEmpty { return say("Videos can’t be exported. Copy them instead.") }
         guard !items.isEmpty else { return }
         let formats = NSPopUpButton()
         formats.addItems(withTitles: Export.Format.allCases.map(\.rawValue))

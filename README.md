@@ -1,6 +1,6 @@
 # Still
 
-A minimal photo viewer for macOS. Pick a drive or folder and browse its photos in place, including subfolders. No importing and no uploads, and your files only change when you ask.
+A minimal photo and video viewer for macOS. Pick a drive or folder and browse its photos and videos in place, including subfolders. No importing and no uploads, and your files only change when you ask.
 
 ![Still showing a sample image with the filmstrip below](docs/screenshot.png)
 
@@ -23,6 +23,10 @@ Marks are saved on your Mac in `~/Library/Application Support/local.still.viewer
 Choose **Copy keepers to…** from the folder menu, or press ⌘K, to copy your picks, or everything you didn't reject, to a folder. Still can put each day in its own folder. Photos already copied there are skipped, so it's safe to run again after adding more to the card. The originals stay where they are.
 
 **Eject**, in the same menu, lets go of the card and tells you when it can be unplugged.
+
+## Videos
+
+Videos appear among the photos with a play badge. Press Return to play one, Space to pause, and Esc to stop. You can mark, copy, move, rename and trash them like photos, but not edit them. Still plays what macOS can play, such as MP4 and MOV. In slideshows and side by side, videos show as a single frame.
 
 ## Slideshow
 
@@ -80,6 +84,7 @@ On first launch, Still opens a drive named `Untitled` if one is connected. Other
 | ← → | Previous or next photo |
 | Space | Toggle grid |
 | Return or double-click | Open the selected photo from the grid |
+| Return | Play or pause a video |
 | Double-click, pinch or Z | Zoom |
 | P, X | Pick or reject, then go to the next photo |
 | U | Clear the mark |

@@ -105,7 +105,8 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return false }
         // Buttons and sliders reached with the keyboard need these themselves.
         if [36, 49, 123, 124, 125, 126].contains(event.keyCode), let focus = window.firstResponder as? NSView,
-           !(focus is ThumbCollection || focus is StageView || focus is NSScrollView || focus === window.contentView) { return false }
+           !(focus is ThumbCollection || focus is StageView || focus is NSScrollView || focus === window.contentView
+             || sequence(first: focus, next: \.superview).contains { $0 is Screen.Player }) { return false }
         return handle(event.keyCode, event.charactersIgnoringModifiers?.lowercased() ?? "", shift: event.modifierFlags.contains(.shift))
     }
     func handle(_ code: UInt16, _ text: String, shift: Bool = false) -> Bool {
@@ -124,14 +125,16 @@ final class StillApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let delta = code == 123 || code == 126 ? -1 : 1
             if lib.grid { lib.move(delta * (code > 124 ? lib.columns : 1), extend: shift) } else { lib.step(delta) }
         case 51, 117: lib.trash()
-        case 49: lib.toggleGrid()
+        case 49: if lib.watching != nil { lib.watch() } else { lib.toggleGrid() }
         case 36:
             if lib.draft != nil { lib.endCrop(keep: true) }
             else if lib.comparing { lib.stopComparing(toGrid: false) }
             else if lib.grid { lib.openSelected() }
+            else if lib.current?.isVideo == true { lib.watch() }
             else { return false }
         case 53:
             if lib.draft != nil { lib.endCrop(keep: false) }
+            else if lib.watching != nil { lib.stopWatching() }
             else if lib.grid { lib.openSelected() }
             else if lib.zoom > 1 { lib.setZoom(1) }
             else if lib.info { lib.info = false }

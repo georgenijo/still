@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import ImageIO
 import SwiftUI
@@ -21,6 +22,7 @@ struct Item: Sendable, Equatable {
     let key: String
     let date: Double
     let size: Int
+    let isVideo: Bool
 
     var id: String { "\(path)|\(date)|\(size)" }
     var url: URL { URL(fileURLWithPath: path, isDirectory: false) }
@@ -36,6 +38,7 @@ struct Item: Sendable, Equatable {
         key = Item.sortKey(path.hasPrefix(prefix) ? path.dropFirst(prefix.count) : path[...])
         date = values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
         size = values.fileSize ?? 0
+        isVideo = Scan.isVideo((path as NSString).pathExtension)
     }
     init?(file: String, root: String) {
         guard let values = try? URL(fileURLWithPath: file).resourceValues(forKeys: Item.keys), values.isRegularFile == true else { return nil }
@@ -97,18 +100,18 @@ struct Scan: Sendable {
                 if values.isDirectory == true { found.skipDescendants() }
                 continue
             }
-            guard values.isRegularFile == true, isImage(url.pathExtension) else { continue }
+            guard values.isRegularFile == true, isMedia(url.pathExtension) else { continue }
             scan.items.append(Item(path: url.path, root: root.path, values: values))
             if Date.timeIntervalSinceReferenceDate > due {
                 var part = scan
-                part.items = order.sorted(scan.items)
+                part.items = order.sorted(hidingLive(scan.items))
                 report(part)
                 wait *= 2
                 due = Date.timeIntervalSinceReferenceDate + wait
             }
         }
         if Task.isCancelled { return }
-        scan.items = order.sorted(scan.items)
+        scan.items = order.sorted(hidingLive(scan.items))
         scan.done = true
         report(scan)
     }
@@ -125,6 +128,18 @@ struct Scan: Sendable {
         known.setObject(image as NSNumber, forKey: ext as NSString)
         return image
     }
+
+    nonisolated(unsafe) private static let films = NSCache<NSString, NSNumber>()
+    private static let playable = Set(AVURLAsset.audiovisualTypes().map(\.rawValue))
+    static func isVideo(_ ext: String) -> Bool {
+        // Far more ".ts" files are source code than video.
+        if ext.isEmpty || ext.lowercased() == "ts" { return false }
+        if let hit = films.object(forKey: ext as NSString) { return hit.boolValue }
+        let type = UTType(filenameExtension: ext), video = type?.conforms(to: .movie) == true && playable.contains(type!.identifier)
+        films.setObject(video as NSNumber, forKey: ext as NSString)
+        return video
+    }
+    static func isMedia(_ ext: String) -> Bool { isImage(ext) || isVideo(ext) }
 
     static func stream(_ root: URL, order: Order) -> AsyncStream<Scan> {
         AsyncStream { out in
@@ -163,6 +178,10 @@ final class Library: ObservableObject {
     var playTask: Task<Void, Never>?
     var activity: NSObjectProtocol?
     @Published private(set) var recents = [String]()
+
+    /// The video playing on screen and the item it belongs to, see Video.swift.
+    @Published var watching: AVPlayer?
+    var watched: String?
 
     // Editing, see Editing.swift.
     let edits = EditStore.standard()
@@ -498,13 +517,14 @@ final class Library: ObservableObject {
     private func items(_ paths: [String]) -> [Item] {
         guard let root else { return [] }
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        return Set(paths).filter { $0.hasPrefix(prefix) && Scan.isImage(($0 as NSString).pathExtension) }
+        return Set(paths).filter { $0.hasPrefix(prefix) && Scan.isMedia(($0 as NSString).pathExtension) }
             .compactMap { Item(file: $0, root: root.path) }
     }
     /// Adds files that belong to the open folder. Leaves the user where they are unless asked to focus.
     func insert(_ paths: [String], focus: Bool) {
         let have = Set(all.map(\.path))
-        let new = items(paths).filter { !have.contains($0.path) }
+        let found = items(paths).filter { !have.contains($0.path) }, shown = Set(Scan.hidingLive(all + found).map(\.path))
+        let new = found.filter { shown.contains($0.path) }
         gone.subtract(paths)
         for item in new { fresh[item.path] = item }
         guard !new.isEmpty else { return }
@@ -515,7 +535,7 @@ final class Library: ObservableObject {
     /// Follows renamed files, keeping the same photos shown and selected.
     func relocate(_ moves: [Move]) {
         let names = Dictionary(moves.map { ($0.from, $0.to) }, uniquingKeysWith: { $1 })
-        let new = items(moves.map(\.to)), arrived = Set(new.map(\.path))
+        let found = items(moves.map(\.to)), new = Scan.hidingLive(found), arrived = Set(new.map(\.path))
         gone.formUnion(names.keys)
         gone.subtract(arrived)
         names.keys.forEach { fresh[$0] = nil }
@@ -535,8 +555,9 @@ final class Library: ObservableObject {
 
     /// Displays the current photo, keeping zoom if it is already on screen.
     private func show(direction: Int = 1) {
-        if comparing { draft = nil; return showTiles() }
+        if comparing { draft = nil; stopWatching(); return showTiles() }
         if !tiles.isEmpty { tiles = [:] }
+        if watched != current?.id { stopWatching() }
         guard let item = current else {
             shown = nil; photo = nil; failed = false; zoom = 1
             photos.pin([])
@@ -695,6 +716,7 @@ final class Library: ObservableObject {
     func toggleGrid() {
         guard current != nil else { return }
         stopPlaying()
+        stopWatching()
         draft = nil
         if comparing { stopComparing(toGrid: true) } else if grid { openSelected() } else { selected = [index]; anchor = index; grid = true }
     }

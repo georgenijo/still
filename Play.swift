@@ -45,6 +45,7 @@ extension Library {
 
     func play() {
         guard files.count > 1 else { return }
+        stopWatching()
         if grid { openSelected() }
         if comparing { stopComparing(toGrid: false) }
         draft = nil

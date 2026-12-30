@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import ImageIO
 import IOSurface
@@ -396,12 +397,13 @@ func runTests(_ lib: Library) {
         }
 
         await checkStrip(app, lib, folder, snapshot)
+        await checkVideo(app, lib, folder, finish, snapshot)
         await checkCard(app, lib, folder, finish, snapshot)
 
         lib.open(folder.appendingPathComponent("missing"))
         await settle()
         precondition(lib.files.isEmpty && lib.message != nil)
-        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, filmstrip, copying keepers, ejecting, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
+        print("Passed\(StillApp.showsTests ? ", with clicks and shortcuts" : ""): straighten, slideshow, camera details, reopening, find, auto, moving pictures, filmstrip, videos, copying keepers, ejecting, editing, crop, export, similar, blurry, compare, picks and rejects, file safety, fast decoding, scan, sorting, orientation, navigation, zoom, grid, trash, rename, copy, move, undo, unavailable folder.")
         NSApp.terminate(nil)
     }
 }
@@ -1659,7 +1661,7 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
     precondition(lib.toast?.text.hasSuffix("2 were already there.") == true, lib.toast?.text ?? "")
     lib.keep(lib.keepers(.unrejected), in: kept.path, byDay: false)
     await finish()
-    precondition(list(kept).count == 5 && lib.toast?.text == "All 4 photos already in Kept", lib.toast?.text ?? "")
+    precondition(list(kept).count == 5 && lib.toast?.text == "All 4 are already in Kept", lib.toast?.text ?? "")
     // Same name, size and time but different content is a different photo.
     var changed = data(kept.appendingPathComponent("3.jpg"))
     changed[changed.count / 2] ^= 1
@@ -1693,12 +1695,22 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
     // Only when the tests run on a drive of their own.
     if base.path.hasPrefix("/Volumes/") {
         precondition(lib.drive?.path == base.path, "drive \(lib.drive?.path ?? "none")")
+        // A video that is playing lets go of its file.
+        try! await film(card.appendingPathComponent("9.mov"), noon)
+        await open(card)
+        lib.select(lib.files.firstIndex(where: \.isVideo)!)
+        lib.watch()
+        try? await Task.sleep(for: .milliseconds(500))
         let held = FileHandle(forReadingAtPath: card.appendingPathComponent("1.jpg").path)!
         lib.eject()
         await finish()
         for _ in 0..<100 where lib.busy { try? await Task.sleep(for: .milliseconds(50)) }
-        precondition(lib.all.count == 5 && lib.toast?.problem == true, "still in use: \(lib.toast?.text ?? "")")
+        precondition(lib.all.count == 6 && lib.watching == nil && lib.toast?.problem == true, "still in use: \(lib.toast?.text ?? "")")
         try! held.close()
+        lib.select(lib.files.firstIndex(where: \.isVideo)!)
+        lib.watch()
+        precondition(lib.watching != nil)
+        try? await Task.sleep(for: .milliseconds(500))
         lib.eject()
         await finish()
         precondition(lib.root == nil && lib.all.isEmpty && lib.toast?.problem == false && !fm.fileExists(atPath: card.path), "eject: \(lib.toast?.text ?? "")")
@@ -1706,4 +1718,102 @@ private func checkMarks(_ app: StillApp, _ lib: Library, _ folder: URL, _ finish
     } else {
         precondition(lib.drive == nil)
     }
+}
+
+/// Writes a two second video, stored sideways like one from a phone.
+private func film(_ url: URL, _ date: Date) async throws {
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360])
+    input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 360, ty: 0)
+    let feed = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360])
+    writer.add(input)
+    writer.startWriting()
+    writer.startSession(atSourceTime: .zero)
+    for n in 0..<48 {
+        while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+        var made: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, feed.pixelBufferPool!, &made)
+        let buffer = made!
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = CVPixelBufferGetBaseAddress(buffer)!, row = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<360 { for x in 0..<640 { base.storeBytes(of: UInt32(0xFF00_0000) | UInt32(x * 255 / 640) << 16 | UInt32(y * 255 / 360) << 8 | UInt32(n * 4), toByteOffset: y * row + x * 4, as: UInt32.self) } }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        feed.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 24))
+    }
+    input.markAsFinished()
+    await writer.finishWriting()
+    if let error = writer.error { throw error }
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+}
+
+@MainActor private func checkVideo(_ app: StillApp, _ lib: Library, _ samples: URL, _ finish: @MainActor () async -> Void, _ snapshot: (String) -> Void) async {
+    let fm = FileManager.default, clips = samples.deletingLastPathComponent().appendingPathComponent("Clips")
+    func nap(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+    try? fm.removeItem(at: clips)
+    try! fm.createDirectory(at: clips, withIntermediateDirectories: true)
+    let now = Date(timeIntervalSince1970: 1_790_000_000)
+    for n in [1, 3, 5] {
+        let to = clips.appendingPathComponent("\(n).jpg")
+        try! fm.copyItem(at: samples.appendingPathComponent("Frame \(n).jpg"), to: to)
+        try! fm.setAttributes([.modificationDate: now], ofItemAtPath: to.path)
+    }
+    try! await film(clips.appendingPathComponent("2.mov"), now)
+    // Beside a photo with the same name: made with it, and made an hour later.
+    try! fm.copyItem(at: clips.appendingPathComponent("2.mov"), to: clips.appendingPathComponent("3.mov"))
+    try! fm.copyItem(at: clips.appendingPathComponent("2.mov"), to: clips.appendingPathComponent("5.mov"))
+    try! fm.setAttributes([.modificationDate: now.addingTimeInterval(3600)], ofItemAtPath: clips.appendingPathComponent("5.mov").path)
+    try! Data("broken".utf8).write(to: clips.appendingPathComponent("9.mp4"))
+    try! Data("let a = 1".utf8).write(to: clips.appendingPathComponent("code.ts"))
+    lib.open(clips)
+    for _ in 0..<100 where lib.busy { await nap(50) }
+    precondition(lib.files.map(\.name) == ["1.jpg", "2.mov", "3.jpg", "5.jpg", "5.mov", "9.mp4"], "\(lib.files.map(\.name))")
+    precondition(photoCount(lib.files) == "3 photos and 3 videos" && photoCount(1, videos: 1) == "1 video" && photoCount(0) == "0 photos")
+
+    // Shown upright, as a frame with a play button.
+    lib.select(1)
+    for _ in 0..<60 where lib.photo?.preview != false { await nap(50) }
+    precondition(lib.photo?.width == 360 && lib.photo?.height == 640 && lib.photo?.length == "0:02", "\(lib.photo?.width ?? 0) \(lib.photo?.length ?? "none")")
+    await nap(300)
+    snapshot("video")
+    // It can't be edited.
+    lib.toggleEditing(); lib.rotate(1); lib.beginCrop(); lib.autoAdjust()
+    precondition(!lib.editing && lib.draft == nil && lib.edits.entries.isEmpty && lib.toast?.text == "Videos can’t be edited in Still")
+
+    precondition(app.handle(36, "") && lib.watching != nil)
+    let player = lib.watching!
+    for _ in 0..<60 where player.currentTime().seconds < 0.2 { await nap(50) }
+    precondition(player.currentTime().seconds >= 0.2, "video didn’t play: \(player.currentTime().seconds), \(String(describing: player.currentItem?.error))")
+    precondition(app.handle(49, "") && !lib.grid && player.timeControlStatus == .paused)
+    precondition(app.handle(49, "") && player.timeControlStatus != .paused)
+    for _ in 0..<80 where player.timeControlStatus != .paused { await nap(50) }
+    // At the end, playing again starts over.
+    lib.watch()
+    await nap(300)
+    precondition(player.currentTime().seconds < 1.5 && player.timeControlStatus != .paused, "after the end: \(player.currentTime().seconds)")
+    precondition(app.handle(53, "") && lib.watching == nil && player.currentItem == nil)
+    lib.watch()
+    precondition(app.handle(124, "") && lib.index == 2 && lib.watching == nil)
+    lib.select(1)
+    lib.watch()
+    precondition(app.handle(0, "p") && lib.picks == 1 && lib.watching == nil && lib.index == 2)
+    lib.watch()
+    precondition(lib.watching == nil, "photos don’t play")
+
+    // Trashed and restored like a photo, and the grid shows them.
+    lib.select(1)
+    lib.trash()
+    await finish()
+    precondition(lib.files.count == 5 && lib.toast?.text == "Moved 1 video to the Trash", lib.toast?.text ?? "")
+    lib.undo()
+    await finish()
+    precondition(lib.files.count == 6 && lib.current?.name == "2.mov")
+    lib.select(5)
+    for _ in 0..<60 where !lib.failed { await nap(50) }
+    precondition(lib.failed)
+    lib.toggleGrid()
+    await nap(700)
+    snapshot("video-grid")
+    lib.toggleGrid()
+    for path in lib.marks.entries.keys { lib.marks.restore(nil, path) }
+    lib.marks.flush()
 }
