@@ -27,10 +27,18 @@ struct Outcome: Sendable {
     var moves = [Move]()
     var failed = [(path: String, reason: String)]()
 
-    var photos: [Move] { moves.filter { Scan.isImage(($0.from as NSString).pathExtension) } }
+    /// Everything but the files that only came along, such as edit files and the clips of Live Photos.
+    var photos: [Move] {
+        func base(_ move: Move) -> String { (move.from as NSString).deletingPathExtension.lowercased() }
+        let images = Set(moves.filter { Scan.isImage(($0.from as NSString).pathExtension) }.map(base))
+        return moves.filter { move in
+            let ext = (move.from as NSString).pathExtension
+            return Scan.isImage(ext) || Scan.isVideo(ext) && !(ext.lowercased() == "mov" && images.contains(base(move)))
+        }
+    }
     var summary: String {
         let extra = moves.count - photos.count
-        return photoCount(photos.count) + (extra == 0 ? "" : extra == 1 ? " and 1 matching file" : " and \(extra.formatted()) matching files")
+        return photoCount(photos.map(\.from)) + (extra == 0 ? "" : extra == 1 ? " and 1 matching file" : " and \(extra.formatted()) matching files")
     }
 }
 struct Problem: LocalizedError {
@@ -56,7 +64,13 @@ struct Stamp: Sendable, Equatable {
     func sameContent(_ other: Stamp) -> Bool { size == other.size && seconds == other.seconds && nanoseconds == other.nanoseconds }
 }
 
-func photoCount(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
+func photoCount(_ n: Int, videos: Int = 0) -> String {
+    let photos = n - videos, clips = videos == 1 ? "1 video" : "\(videos.formatted()) videos"
+    if videos > 0 && photos == 0 { return clips }
+    return (photos == 1 ? "1 photo" : "\(photos.formatted()) photos") + (videos > 0 ? " and \(clips)" : "")
+}
+func photoCount(_ paths: [String]) -> String { photoCount(paths.count, videos: paths.count { Scan.isVideo(($0 as NSString).pathExtension) }) }
+func photoCount(_ items: [Item]) -> String { photoCount(items.count, videos: items.count(where: \.isVideo)) }
 
 /// Nothing here replaces a file someone else made. An original is removed only once its copy is safely on the other drive.
 enum FileWork {
@@ -165,7 +179,7 @@ enum FileWork {
             if wholeName || others.isEmpty {
                 for file in mates {
                     let ext = (file as NSString).pathExtension.lowercased()
-                    if ["xmp", "aae"].contains(ext) || (ext == "mov" && unit.photos.contains(where: isLive)) { unit.extras.append(full(file)) }
+                    if ["xmp", "aae"].contains(ext) || (ext == "mov" && !unit.photos.contains(full(file)) && unit.photos.contains(where: isLive)) { unit.extras.append(full(file)) }
                 }
             }
             // Edit files named after the whole file, as darktable writes them.
@@ -393,7 +407,7 @@ extension Library {
                 // Keep only what could still work later, so a lost file can't block earlier undos.
                 let left = last.moves.filter { !undone.contains($0.to) && !lost.contains($0.to) }
                 if !left.isEmpty { undos.append(Undo(verb: last.verb, moves: left)) }
-                report(out, "Restored \(photoCount(out.moves.count { Scan.isImage(($0.to as NSString).pathExtension) }))", undo: false)
+                report(out, "Restored \(photoCount(out.moves.map(\.to).filter { Scan.isMedia(($0 as NSString).pathExtension) }))", undo: false)
             }
         }
     }
@@ -434,7 +448,7 @@ extension Library {
         let paths = (chosen ?? targets).filter { copy || FileWork.canonical($0.folder) != folder }.map(\.path)
         guard !paths.isEmpty else { return say("Already in that folder") }
         let title = FileManager.default.displayName(atPath: folder)
-        say("\(copy ? "Copying" : "Moving") \(photoCount(paths.count))…", stay: true)
+        say("\(copy ? "Copying" : "Moving") \(photoCount(paths))…", stay: true)
         // Moved photos leave at once, so nothing shifts under the cursor when the move finishes.
         if !copy { drop(paths) }
         let place = steps
@@ -458,7 +472,7 @@ extension Library {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = copy ? "Copy Here" : "Move Here"
-        panel.message = "\(copy ? "Copy" : "Move") \(photoCount(items.count)) to…"
+        panel.message = "\(copy ? "Copy" : "Move") \(photoCount(items)) to…"
         if panel.runModal() == .OK, let url = panel.url { send(items, to: url.path, copy: copy) }
     }
     func copyFiles(_ chosen: [Item]? = nil) {
@@ -466,6 +480,6 @@ extension Library {
         guard !items.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects(items.map { $0.url as NSURL })
-        say("Copied \(photoCount(items.count))")
+        say("Copied \(photoCount(items))")
     }
 }

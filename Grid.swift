@@ -76,6 +76,7 @@ final class Cell: NSCollectionViewItem {
     private weak var loader: Loader?
     var strip = false
     private let badge = CALayer()
+    private let film = CALayer()
     var mark: Mark? {
         didSet {
             badge.isHidden = mark == nil
@@ -115,6 +116,10 @@ final class Cell: NSCollectionViewItem {
         badge.isHidden = true
         badge.contentsGravity = .resizeAspect
         holder.layer!.addSublayer(badge)
+        film.actions = still
+        film.isHidden = true
+        film.contents = Badge.film
+        holder.layer!.addSublayer(film)
         holder.arrange = { [weak self, weak holder] in
             guard let self, let holder else { return }
             picture.frame = holder.bounds
@@ -122,6 +127,7 @@ final class Cell: NSCollectionViewItem {
             ring.frame = holder.bounds.insetBy(dx: -4, dy: -4)
             let size: CGFloat = holder.bounds.width > 100 ? 24 : 17
             badge.frame = CGRect(x: holder.bounds.maxX - size - 4, y: 4, width: size, height: size)
+            film.frame = CGRect(x: 4, y: 4, width: size, height: size)
         }
         view = holder
     }
@@ -132,6 +138,7 @@ final class Cell: NSCollectionViewItem {
         loader.cancel(ticket)
         self.loader = loader
         view.toolTip = item.name
+        film.isHidden = !item.isVideo
         self.mark = mark
         self.edits = edits
         picture.contents = nil
@@ -148,6 +155,7 @@ final class Cell: NSCollectionViewItem {
 /// Drawn once and shared, since a CALayer can't show an SF Symbol itself.
 @MainActor
 enum Badge {
+    static let film = draw("play.fill", NSColor(white: 0, alpha: 0.8), .white)
     private static let images = [Mark.pick: draw("checkmark", NSColor(honey), .black), .reject: draw("xmark", NSColor(ruby), .white)]
     static func image(_ mark: Mark) -> CGImage { images[mark]! }
     private static func draw(_ symbol: String, _ fill: NSColor, _ ink: NSColor) -> CGImage {

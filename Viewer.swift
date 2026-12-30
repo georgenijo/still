@@ -51,7 +51,7 @@ struct Header: View {
                 VStack(spacing: 2) {
                     Text(lib.grid ? lib.name : file.name).font(.system(size: 13, weight: .semibold))
                         .lineLimit(1).truncationMode(.middle)
-                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files.count)) selected" : photoCount(lib.files.count) : lib.comparing ? "Comparing \(photoCount(lib.selected.count))" : "\(lib.index+1) of \(lib.files.count)\(lib.edits[file] == nil ? "" : "  ·  Edited")")
+                    Text(lib.grid ? lib.selected.count > 1 ? "\(lib.selected.count.formatted()) of \(photoCount(lib.files)) selected" : photoCount(lib.files) : lib.comparing ? "Comparing \(photoCount(lib.selected.count))" : "\(lib.index+1) of \(lib.files.count)\(lib.edits[file] == nil ? "" : "  ·  Edited")")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
                 }.padding(.horizontal, wide && lib.rejects > 0 ? 396 : 328)
             } else { Text("Still").fontWeight(.semibold) }
@@ -113,7 +113,7 @@ struct Header: View {
                     } else {
                         Tool(symbol: lib.zoom > 1 ? "minus.magnifyingglass" : "plus.magnifyingglass", hint: "Zoom or fit (Z)", selected: lib.zoom > 1) { lib.setZoom(lib.zoom > 1 ? 1 : 2) }
                         Tool(symbol: "info.circle", hint: "Photo details (I)", selected: lib.info) { lib.info.toggle() }
-                        Tool(symbol: "slider.horizontal.3", hint: "Edit (E)", selected: lib.editing && !lib.info && !lib.comparing) { if lib.info { lib.info = false; lib.editing = false }; lib.toggleEditing() }
+                        Tool(symbol: "slider.horizontal.3", hint: "Edit (E)", selected: lib.editing && !lib.info && !lib.comparing && lib.current?.isVideo != true) { if lib.info { lib.info = false; lib.editing = false }; lib.toggleEditing() }
                         Divider().frame(height: 16).padding(.horizontal, 6)
                     }
                     if lib.files.count > 1 {
@@ -149,10 +149,12 @@ struct Stage: View {
         ZStack {
             StagePicture(lib: lib, photo: lib.photo, item: lib.current, inset: lib.draft == nil ? 0 : CropFrame.inset)
             if lib.draft != nil, let size = lib.uncroppedSize { CropFrame(lib: lib, size: size) }
+            if let player = lib.watching { Screen(player: player) }
+            else if lib.current?.isVideo == true && !lib.playing && !lib.failed { PlayButton(lib: lib) }
             if lib.failed {
                 VStack(spacing: 14) {
                     Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
-                    Text("Couldn’t read this photo.").font(.headline)
+                    Text("Couldn’t read this \(lib.current?.isVideo == true ? "video" : "photo").").font(.headline)
                     Button("Try again") { lib.retry() }
                 }
             }
@@ -176,7 +178,7 @@ struct Stage: View {
                     }.padding(16)
                 }
             }
-            if lib.zoom > 1 {
+            if lib.zoom > 1 && lib.watching == nil {
                 VStack { Spacer()
                     Button("\(Int(lib.zoom * 100))%   ·   Fit") { lib.setZoom(1) }
                         .buttonStyle(.plain).font(.system(size:12, weight:.medium)).monospacedDigit()
@@ -213,6 +215,7 @@ struct Details: View {
                 field("File",lib.current?.name)
                 field("Dimensions",lib.photo?.pixels)
                 if lib.photo?.damaged == true { field("Problem", "This file is damaged or incomplete, so part of it may be missing.") }
+                field("Length",lib.photo?.length)
                 field("Size",lib.current.map { ByteCountFormatter.string(fromByteCount: Int64($0.size), countStyle: .file) })
                 field("Taken",lib.photo?.taken)
                 field("Camera",lib.photo?.shot?.camera)
@@ -254,10 +257,10 @@ struct FilterBar: View {
     @ObservedObject var lib: Library
     @FocusState private var typing: Bool
     private var summary: String {
-        if lib.filter == .all { return "\(lib.files.count.formatted()) of \(photoCount(lib.all.count))" }
+        if lib.filter == .all { return "\(lib.files.count.formatted()) of \(photoCount(lib.all))" }
         if lib.analysis != nil { return "Looking for \(lib.filter.rawValue.lowercased()) photos" }
         if lib.filter == .similar { return "\(photoCount(lib.files.count)) in \(lib.groupCount == 1 ? "1 group" : "\(lib.groupCount.formatted()) groups") that look alike" }
-        return "Showing \(lib.filter.rawValue.lowercased()): \(lib.files.count.formatted()) of \(photoCount(lib.all.count))"
+        return "Showing \(lib.filter.rawValue.lowercased()): \(lib.files.count.formatted()) of \(photoCount(lib.all))"
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -323,7 +326,7 @@ struct Viewer: View {
             else {
                 HStack(spacing:0) {
                     if lib.comparing { Compare(lib: lib) } else { Stage(lib:lib) }
-                    if lib.playing { EmptyView() } else if lib.info { Details(lib:lib) } else if lib.editing { EditPanel(lib: lib) }
+                    if lib.playing { EmptyView() } else if lib.info { Details(lib:lib) } else if lib.editing && lib.current?.isVideo != true { EditPanel(lib: lib) }
                 }
                 if !lib.comparing && !lib.playing { Thumbs(lib: lib, strip: true).frame(height: 87).background(charcoal) }
             }
